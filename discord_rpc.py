@@ -2,22 +2,59 @@
 Discord Rich Presence integration module.
 """
 from pypresence import Presence
-from pypresence.exceptions import DiscordNotFound, InvalidPipe, ConnectionTimeout, InvalidID, DiscordError
-from pypresence.payloads import Payload
+from pypresence.exceptions import (DiscordNotFound, InvalidPipe, InvalidID, DiscordError,
+                                   PipeClosed, ResponseTimeout, ServerError)
+from pypresence.types import ActivityType, StatusDisplayType
 from pypresence.utils import get_ipc_path
-import asyncio
 import json
-import os
 import struct
-import sys
 import time
-import threading
+
+
+# Labels for the activity verb Discord shows before the name ("Playing Hades").
+# Discord's other types (Streaming, Custom) can't be set through local RPC.
+ACTIVITY_TYPES = {
+    "Playing": ActivityType.PLAYING,
+    "Listening to": ActivityType.LISTENING,
+    "Watching": ActivityType.WATCHING,
+    "Competing in": ActivityType.COMPETING,
+}
+
+# Which line the member list and short status show after the verb
+STATUS_DISPLAY_TYPES = {
+    "Game name": StatusDisplayType.NAME,
+    "State": StatusDisplayType.STATE,
+    "Details": StatusDisplayType.DETAILS,
+}
+
+MAX_BUTTONS = 2
+MAX_BUTTON_LABEL = 32
+MAX_BUTTON_URL = 512
+
+# Errors that mean the IPC pipe to Discord is gone (Discord quit or restarted).
+# A ServerError is Discord rejecting the payload, so the connection is still fine.
+CONNECTION_ERRORS = (PipeClosed, ResponseTimeout, ConnectionError, OSError, AssertionError)
+
+
+def is_link(url):
+    """Discord only accepts http(s) links for buttons and clickable fields."""
+    return bool(url) and str(url).lower().startswith(("http://", "https://"))
+
+
+def make_buttons(pairs):
+    """Build Discord's button list from (label, url) pairs, skipping incomplete ones."""
+    buttons = []
+    for label, url in pairs:
+        label, url = str(label or "").strip(), str(url or "").strip()
+        if label and is_link(url):
+            buttons.append({"label": label[:MAX_BUTTON_LABEL], "url": url[:MAX_BUTTON_URL]})
+    return buttons[:MAX_BUTTONS] or None
 
 
 class _Presence(Presence):
     """pypresence's Presence, but keeps the user from Discord's READY handshake.
 
-    Mirrors BaseClient.handshake from pypresence 4.3.0, which discards it.
+    Mirrors BaseClient.handshake from pypresence 4.6.2, which discards it.
     """
     user = None
 
@@ -25,22 +62,12 @@ class _Presence(Presence):
         ipc_path = get_ipc_path(self.pipe)
         if not ipc_path:
             raise DiscordNotFound
-        try:
-            if sys.platform == 'win32':
-                self.sock_reader = asyncio.StreamReader(loop=self.loop)
-                reader_protocol = asyncio.StreamReaderProtocol(self.sock_reader, loop=self.loop)
-                self.sock_writer, _ = await asyncio.wait_for(
-                    self.loop.create_pipe_connection(lambda: reader_protocol, ipc_path), self.connection_timeout)
-            else:
-                self.sock_reader, self.sock_writer = await asyncio.wait_for(
-                    asyncio.open_unix_connection(ipc_path), self.connection_timeout)
-        except FileNotFoundError:
-            raise InvalidPipe
-        except asyncio.TimeoutError:
-            raise ConnectionTimeout
+        await self.create_reader_writer(ipc_path)
 
         self.send_data(0, {'v': 1, 'client_id': self.client_id})
         preamble = await self.sock_reader.read(8)
+        if len(preamble) < 8:
+            raise InvalidPipe
         code, length = struct.unpack('<ii', preamble)
         data = json.loads(await self.sock_reader.read(length))
         if 'code' in data:
@@ -54,11 +81,11 @@ class _Presence(Presence):
 
 class DiscordRPC:
     """Handles Discord Rich Presence connection and updates."""
-    
+
     def __init__(self, client_id):
         """
         Initialize Discord RPC client.
-        
+
         Args:
             client_id: Discord application client ID
         """
@@ -68,50 +95,56 @@ class DiscordRPC:
         self.current_presence = {}
         self.user = None  # dict with id, username, global_name, avatar once connected
         self.name_accepted = None  # whether Discord kept the custom activity name last time
-        self._update_thread = None
-        self._stop_update = False
-    
+        self.last_error = None  # text of the last failure, for the app's log
+
     def connect(self):
         """
         Connect to Discord Rich Presence.
-        
+
         Returns:
             True if connection successful, False otherwise
         """
+        if self.connected:
+            return True
         try:
-            if self.connected:
-                print("Already connected to Discord")
-                return True
-            
             self.rpc = _Presence(self.client_id)
             self.rpc.connect()
             self.user = self.rpc.user
             self.connected = True
+            self.last_error = None
             print("Successfully connected to Discord RPC")
             return True
         except Exception as e:
             print(f"Failed to connect to Discord: {e}")
+            self.last_error = str(e) or type(e).__name__
+            self.rpc = None
             self.connected = False
             return False
-    
+
     def disconnect(self):
         """Disconnect from Discord Rich Presence."""
         try:
-            self._stop_update = True
-            if self._update_thread and self._update_thread.is_alive():
-                self._update_thread.join(timeout=2)
-            
             if self.rpc and self.connected:
                 self.rpc.close()
                 print("Disconnected from Discord RPC")
-            self.connected = False
-            self.rpc = None
         except Exception as e:
+            # Closing a pipe Discord already dropped can fail; we're done with it either way
             print(f"Error disconnecting: {e}")
-    
-    def update_presence(self, details=None, state=None, large_image=None, 
-                       large_text=None, small_image=None, small_text=None,
-                       start_timestamp=None, party_size=None, name=None):
+        self.connected = False
+        self.rpc = None
+
+    def _connection_lost(self, error):
+        """Forget a pipe that Discord has closed, so the app can reconnect."""
+        print(f"Lost connection to Discord: {error!r}")
+        self.last_error = "Lost connection to Discord"
+        self.disconnect()
+
+    def update_presence(self, details=None, state=None, large_image=None,
+                        large_text=None, small_image=None, small_text=None,
+                        start_timestamp=None, party_size=None, name=None,
+                        activity_type=None, status_display_type=None,
+                        details_url=None, state_url=None, large_url=None,
+                        small_url=None, buttons=None):
         """
         Update Discord Rich Presence.
 
@@ -124,98 +157,92 @@ class DiscordRPC:
             large_text: Hover text for large image
             small_image: Asset name or URL for small image
             small_text: Hover text for small image
-            start_timestamp: Unix timestamp for elapsed time
+            start_timestamp: Unix timestamp (seconds) for elapsed time
             party_size: [current, max] shown as "(1 of 4)" after the state
-        
+            activity_type: an ACTIVITY_TYPES label or ActivityType ("Playing" by default)
+            status_display_type: a STATUS_DISPLAY_TYPES label or StatusDisplayType;
+                which line the member list shows ("Game name" by default)
+            details_url, state_url: links opened by clicking the details / state text
+            large_url, small_url: links opened by clicking the images
+            buttons: list of {"label", "url"} dicts (see make_buttons), up to 2
+
         Returns:
-            True if update successful, False otherwise
+            True if update successful, False otherwise. When the pipe to
+            Discord has gone, connected becomes False.
         """
         if not self.connected:
             print("Not connected to Discord")
+            self.last_error = "Not connected to Discord"
             return False
-        
+
+        if isinstance(activity_type, str):
+            activity_type = ACTIVITY_TYPES.get(activity_type)
+        if isinstance(status_display_type, str):
+            status_display_type = STATUS_DISPLAY_TYPES.get(status_display_type)
+
+        # Only send what's set; pypresence drops None values from the payload
+        presence = {
+            'details': str(details) if details else None,
+            'state': str(state) if state else None,
+            'large_image': str(large_image) if large_image else None,
+            'large_text': str(large_text) if large_text else None,
+            'small_image': str(small_image) if small_image else None,
+            'small_text': str(small_text) if small_text else None,
+            # pypresence 4.6.2 sends timestamps as given; Discord's RPC takes seconds
+            'start': int(start_timestamp) if start_timestamp else None,
+            'party_size': [int(n) for n in party_size] if party_size else None,
+            'name': str(name) if name else None,
+            'activity_type': activity_type,
+            'status_display_type': status_display_type,
+            'details_url': details_url if details and is_link(details_url) else None,
+            'state_url': state_url if state and is_link(state_url) else None,
+            'large_url': large_url if large_image and is_link(large_url) else None,
+            'small_url': small_url if small_image and is_link(small_url) else None,
+            'buttons': list(buttons)[:MAX_BUTTONS] if buttons else None,
+        }
+        presence = {k: v for k, v in presence.items() if v is not None}
+
         try:
-            # Build presence dictionary with only non-None values
-            presence = {}
-            
-            if details:
-                presence['details'] = str(details)
-            if state:
-                presence['state'] = str(state)
-            if large_image:
-                presence['large_image'] = str(large_image)
-            if large_text:
-                presence['large_text'] = str(large_text)
-            if small_image:
-                presence['small_image'] = str(small_image)
-            if small_text:
-                presence['small_text'] = str(small_text)
-            if start_timestamp:
-                presence['start'] = int(start_timestamp)
-            if party_size:
-                presence['party_size'] = [int(n) for n in party_size]
-            
-            if name:
-                # pypresence 4.3.0 has no `name` argument, so add it to the raw payload
-                payload = Payload.set_activity(pid=os.getpid(), activity=True, **presence)
-                payload.data["args"]["activity"]["name"] = str(name)
-                response = self.rpc.update(payload_override=payload)
-                # Discord echoes the activity it stored; a different name means it ignored ours
-                stored = ((response or {}).get("data") or {}).get("name")
-                self.name_accepted = stored == str(name)
-            else:
-                self.rpc.update(**presence)
-            self.current_presence = presence.copy()
-            print("Presence updated successfully")
-            return True
+            response = self.rpc.update(**presence)
+        except CONNECTION_ERRORS as e:
+            self._connection_lost(e)
+            return False
+        except ServerError as e:
+            # Discord rejected a field (e.g. a bad link); the connection is fine
+            print(f"Discord rejected the presence: {e}")
+            self.last_error = f"Discord rejected the status: {e}"
+            return False
         except Exception as e:
             print(f"Failed to update presence: {e}")
+            self.last_error = str(e) or type(e).__name__
             return False
-    
+
+        if name:
+            # Discord echoes the activity it stored; a different name means it ignored ours
+            stored = ((response or {}).get("data") or {}).get("name")
+            self.name_accepted = stored == str(name)
+        self.current_presence = presence
+        self.last_error = None
+        print("Presence updated successfully")
+        return True
+
     def clear_presence(self):
         """Clear the current Discord Rich Presence."""
         if not self.connected:
             return False
-        
         try:
             self.rpc.clear()
-            self.current_presence = {}
-            print("Presence cleared")
-            return True
+        except CONNECTION_ERRORS as e:
+            self._connection_lost(e)
+            return False
         except Exception as e:
             print(f"Failed to clear presence: {e}")
+            self.last_error = str(e) or type(e).__name__
             return False
-    
-    def set_game_presence(self, game_data, show_elapsed_time=True):
-        """
-        Set presence from game data dictionary.
-        
-        Args:
-            game_data: Dictionary containing game information
-            show_elapsed_time: Whether to show elapsed time
-            
-        Returns:
-            True if successful, False otherwise
-        """
-        details = game_data.get('Details', '')
-        state = game_data.get('State', '')
-        large_image = game_data.get('Large Image', '')
-        large_text = game_data.get('Large Image Text', '')
-        small_image = game_data.get('Small Image', '')
-        small_text = game_data.get('Small Image Text', '')
-        
-        start_time = int(time.time()) if show_elapsed_time else None
-        
-        return self.update_presence(
-            details=details,
-            state=state,
-            large_image=large_image,
-            large_text=large_text,
-            small_image=small_image,
-            small_text=small_text,
-            start_timestamp=start_time
-        )
-    
+        self.current_presence = {}
+        print("Presence cleared")
+        return True
+
     def is_connected(self):
         """Check if connected to Discord."""
         return self.connected
@@ -226,24 +253,26 @@ if __name__ == "__main__":
     print("Discord RPC Test")
     print("Note: You need a valid Client ID to test this properly")
     print("Get one from: https://discord.com/developers/applications")
-    
+
     # Example test (will fail without valid client ID)
     client_id = "YOUR_CLIENT_ID_HERE"
     rpc = DiscordRPC(client_id)
-    
+
     if rpc.connect():
         print("Testing presence update...")
         rpc.update_presence(
-            details="Playing Pokemon Red",
-            state="Exploring Kanto",
+            name="Pokemon Red",
+            details="Exploring Kanto",
+            state="Pallet Town",
             large_image="pokemon",
-            large_text="Pokemon Red"
+            large_text="Pokemon Red",
+            buttons=make_buttons([("Pokédex", "https://www.pokemon.com/pokedex")]),
         )
-        
+
         # Keep presence active for 30 seconds
         print("Presence active for 30 seconds...")
         time.sleep(30)
-        
+
         rpc.disconnect()
     else:
         print("Failed to connect. Check your client ID.")

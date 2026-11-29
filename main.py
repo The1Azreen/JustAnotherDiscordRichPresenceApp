@@ -11,7 +11,7 @@ import sys
 import threading
 import urllib.request
 from database import GameDatabase
-from discord_rpc import DiscordRPC
+from discord_rpc import DiscordRPC, ACTIVITY_TYPES, STATUS_DISPLAY_TYPES, MAX_BUTTON_LABEL, make_buttons
 from session_log import SessionLogger, HEARTBEAT_SECONDS
 import pipeline
 import stats
@@ -26,7 +26,9 @@ except ImportError:
     Image = None
 
 
-TAB_NAMES = ("Presence", "Images", "Stats", "Settings", "Log")
+TAB_NAMES = ("Presence", "Images", "Buttons", "Stats", "Settings", "Log")
+ACTIVITY_CHOICES = tuple(ACTIVITY_TYPES)        # "Playing", "Listening to", ...
+STATUS_CHOICES = tuple(STATUS_DISPLAY_TYPES)    # "Game name", "State", "Details"
 
 # Console badges from tools/make_badges.py, as linked from the game database. The
 # preview reads these from the bundled assets/badges/ folder instead of downloading them.
@@ -42,7 +44,7 @@ class DiscordRPCApp:
         self.root = root
         self.root.title("Discord Rich Presence - Game Selector")
         self.root.geometry("560x760")
-        self.root.minsize(480, 560)
+        self.root.minsize(540, 560)  # room for six tabs in the pixel font
 
         # Initialize variables
         self.client_id = None
@@ -166,6 +168,7 @@ class DiscordRPCApp:
         self.tabs = {}
         self.build_presence_tab()
         self.build_images_tab()
+        self.build_buttons_tab()
         self.build_stats_tab()
         self.build_settings_tab()
         self.build_log_tab()
@@ -314,6 +317,19 @@ class DiscordRPCApp:
             form.add(theme.hint_label(form.body, hint), pady=(6, 16))
         return entry
 
+    def add_choice(self, form, label, choices, hint=None):
+        """Add a labelled read-only dropdown; returns (variable, hint label)."""
+        var = tk.StringVar(value=choices[0])
+        form.add(theme.section_label(form.body, label), pady=(0, 6))
+        combo = ttk.Combobox(form.body, state='readonly', font=theme.FONT_BODY,
+                             values=choices, textvariable=var)
+        form.add(combo, pady=(0, 0 if hint is not None else 16))
+        hint_widget = None
+        if hint is not None:
+            hint_widget = form.add(theme.hint_label(form.body, hint), pady=(6, 16))
+        var.trace_add("write", self.update_preview)
+        return var, hint_widget
+
     @staticmethod
     def icon_button(parent, glyph, command=None, variant="icon"):
         """Small square button holding a single symbol."""
@@ -373,10 +389,20 @@ class DiscordRPCApp:
 
         form.add(theme.divider(form.body), pady=20)
 
+        self.activity_var, _ = self.add_choice(form, "Activity", ACTIVITY_CHOICES,
+                                               "The word Discord puts before the name, e.g. "
+                                               "\"Watching\" for a stream or VOD.")
+
         self.details_entry = self.add_field(form, "Details", "The first line shown under the game name.",
                                             reset_key='Details')
+        self.details_url_entry = self.add_field(form, "Details link",
+                                                "Optional http(s) link opened by clicking the details line.",
+                                                reset_key='Details Link')
         self.state_entry = self.add_field(form, "State", "The second line, e.g. what you're doing in game.",
                                           reset_key='State')
+        self.state_url_entry = self.add_field(form, "State link",
+                                              "Optional http(s) link opened by clicking the state line.",
+                                              reset_key='State Link')
 
         # Party size: "(1 of 4)" after the state line
         form.add(theme.section_label(form.body, "Party size"), pady=(0, 6))
@@ -395,6 +421,9 @@ class DiscordRPCApp:
         form.add(theme.hint_label(form.body, "Optional, e.g. 1 of 4. Leave empty to hide. Shown "
                                              "after the state line."), pady=(6, 16))
 
+        # Which line the member list shows: "Playing Hades" vs "Playing Exploring Kanto"
+        self.status_display_var, self.status_hint = self.add_choice(form, "Status shows", STATUS_CHOICES, "")
+
         form.add(theme.divider(form.body), pady=(4, 20))
 
         # Show elapsed time toggle
@@ -412,6 +441,7 @@ class DiscordRPCApp:
     def build_preview_card(self, parent):
         """Window mimicking the 'Playing' activity on a Discord profile."""
         window = theme.Window(parent, "Playing")
+        self.preview_window = window
         card = tk.Frame(window.content, bg=theme.CARD, padx=14, pady=12)
         card.pack(fill="both", expand=True)
         card.columnconfigure(1, weight=1)
@@ -440,6 +470,15 @@ class DiscordRPCApp:
         for row, label in enumerate((self.preview_title, self.preview_details,
                                      self.preview_state, self.preview_timer)):
             label.grid(row=row, column=0, sticky="w")
+
+        # Link buttons stacked under the activity, as Discord shows them
+        self.preview_button_labels = []
+        for row in range(2):
+            label = tk.Label(card, bg=theme.BG_TERTIARY, fg=theme.TEXT_STRONG, font=theme.FONT_BUTTON,
+                             pady=6, relief="raised", bd=2)
+            label.grid(row=2 + row, column=0, columnspan=2, sticky="ew", pady=(8 if row == 0 else 4, 0))
+            label.grid_remove()
+            self.preview_button_labels.append(label)
         return window
 
     def build_images_tab(self):
@@ -454,6 +493,9 @@ class DiscordRPCApp:
         self.large_text_entry = self.add_field(form, "Large image text",
                                                "Shown when hovering over the large image.",
                                                reset_key='Large Image Text')
+        self.large_url_entry = self.add_field(form, "Large image link",
+                                              "Optional http(s) link opened by clicking the large image.",
+                                              reset_key='Large Image Link')
         form.add(theme.divider(form.body), pady=(4, 20))
         self.small_image_entry = self.add_field(form, "Small image (URL or asset key)",
                                                 "Shown as a badge in the corner of the large image.",
@@ -461,6 +503,30 @@ class DiscordRPCApp:
         self.small_text_entry = self.add_field(form, "Small image text",
                                                "Shown when hovering over the small image.",
                                                reset_key='Small Image Text')
+        self.small_url_entry = self.add_field(form, "Small image link",
+                                              "Optional http(s) link opened by clicking the small image.",
+                                              reset_key='Small Image Link')
+
+    def build_buttons_tab(self):
+        """Up to two link buttons shown under the activity."""
+        form = self.add_tab("Buttons")
+        form.add(theme.hint_label(form.body,
+                                  f"Up to two buttons under your status. Each needs a label (up to "
+                                  f"{MAX_BUTTON_LABEL} characters) and an http(s) link; leave both empty to "
+                                  f"hide it. Discord may not show your own buttons to you, so check from "
+                                  f"another account."),
+                 pady=(0, 20))
+        self.button_entries = []
+        for n in (1, 2):
+            if n > 1:
+                form.add(theme.divider(form.body), pady=(4, 20))
+            label = self.add_field(form, f"Button {n} label", reset_key=f'Button {n} Label')
+            url = self.add_field(form, f"Button {n} link", reset_key=f'Button {n} URL')
+            self.button_entries.append((label, url))
+
+    def presence_buttons(self):
+        """Complete buttons from the Buttons tab, in Discord's format, or None."""
+        return make_buttons((label.get(), url.get()) for label, url in self.button_entries)
 
     def build_stats_tab(self):
         """Playtime dashboard built from the logged sessions."""
@@ -845,9 +911,13 @@ class DiscordRPCApp:
     def presence_fields(self):
         """Everything that ends up in the Discord status, for change detection."""
         return (self.game_combo.get().strip(),
-                *(e.get().strip() for e in (self.details_entry, self.state_entry,
+                *(e.get().strip() for e in (self.details_entry, self.details_url_entry,
+                                             self.state_entry, self.state_url_entry,
                                              self.large_image_entry, self.large_text_entry,
-                                             self.small_image_entry, self.small_text_entry)),
+                                             self.large_url_entry, self.small_image_entry,
+                                             self.small_text_entry, self.small_url_entry)),
+                self.activity_var.get(), self.status_display_var.get(),
+                str(self.presence_buttons()),
                 self.show_time_var.get(), tuple(self.party_size() or ()))
 
     def party_size(self):
@@ -900,13 +970,34 @@ class DiscordRPCApp:
         state_text = self.state_entry.get().strip()
         if party:
             state_text = f"{state_text} ({party[0]} of {party[1]})".strip()
-        for label, value in ((self.preview_details, self.details_entry.get().strip()),
-                             (self.preview_state, state_text)):
-            label.config(text=theme.ellipsize(value, 40))
+        details_text = self.details_entry.get().strip()
+        for label, value, link_entry in ((self.preview_details, details_text, self.details_url_entry),
+                                         (self.preview_state, state_text, self.state_url_entry)):
+            # Underlined like a link when clicking the line opens one
+            linked = link_entry.get().strip().lower().startswith(("http://", "https://"))
+            label.config(text=theme.ellipsize(value, 40),
+                         font=theme.FONT_BODY + ("underline",) if linked else theme.FONT_BODY)
             if value:
                 label.grid()
             else:
                 label.grid_remove()
+
+        verb = self.activity_var.get()
+        self.preview_window.set_title(verb)
+        # Discord falls back to the name when the chosen line is empty
+        shown = {"Game name": title, "State": state_text or title,
+                 "Details": details_text or title}[self.status_display_var.get()]
+        self.status_hint.config(text=f"Member list and short status read: {verb} "
+                                     f"{theme.ellipsize(shown or 'your app name', 40)}")
+
+        if hasattr(self, "button_entries"):  # built after the Presence tab
+            buttons = self.presence_buttons() or []
+            for i, label in enumerate(self.preview_button_labels):
+                if i < len(buttons):
+                    label.config(text=buttons[i]["label"])
+                    label.grid()
+                else:
+                    label.grid_remove()
 
         has_small = bool(getattr(self, "small_image_entry", None) and self.small_image_entry.get().strip())
         self.preview_art.itemconfig(self.preview_small, state="normal" if has_small else "hidden")
@@ -1036,7 +1127,7 @@ class DiscordRPCApp:
             messagebox.showerror("Connection Error", 
                                "Failed to connect to Discord.\n\n"
                                "Make sure Discord is running and the Client ID is correct.")
-            self.log_message("ERROR: Failed to connect to Discord")
+            self.log_message(f"ERROR: Failed to connect to Discord: {self.rpc.last_error}")
     
     def disconnect_discord(self):
         """Disconnect from Discord Rich Presence."""
@@ -1342,25 +1433,16 @@ That's it! Click "Load" to import your games from Google Sheets.
         self.loaded_game = game_data
         
         if game_data:
-            # Populate fields with game data
-            self.details_entry.delete(0, tk.END)
-            self.details_entry.insert(0, game_data.get('Details', ''))
-            
-            self.state_entry.delete(0, tk.END)
-            self.state_entry.insert(0, game_data.get('State', ''))
-            
-            self.large_image_entry.delete(0, tk.END)
-            self.large_image_entry.insert(0, game_data.get('Large Image', ''))
-            
-            self.large_text_entry.delete(0, tk.END)
-            self.large_text_entry.insert(0, game_data.get('Large Image Text', ''))
-            
-            self.small_image_entry.delete(0, tk.END)
-            self.small_image_entry.insert(0, game_data.get('Small Image', ''))
-            
-            self.small_text_entry.delete(0, tk.END)
-            self.small_text_entry.insert(0, game_data.get('Small Image Text', ''))
-            
+            # Every field with a reset button maps to a database column
+            for entry, key, _ in self.reset_buttons:
+                self.reset_field(entry, key)
+
+            # The Activity column is optional; unknown or empty values mean Playing
+            activity = str(game_data.get('Activity', '')).strip().lower()
+            matches = [c for c in ACTIVITY_CHOICES
+                       if activity and (c.lower() == activity or c.split()[0].lower() == activity)]
+            self.activity_var.set(matches[0] if matches else ACTIVITY_CHOICES[0])
+
             self.log_message(f"Loaded: {game_title}")
     
     def update_presence(self):
@@ -1387,7 +1469,7 @@ That's it! Click "Load" to import your games from Google Sheets.
             self.start_time = int(time.time())
         
         # Update presence
-        success = self.rpc.update_presence(
+        success = self.send_to_discord(lambda: self.rpc.update_presence(
             details=details if details else None,
             state=state if state else None,
             large_image=large_image if large_image else None,
@@ -1396,8 +1478,15 @@ That's it! Click "Load" to import your games from Google Sheets.
             small_text=small_text if small_text else None,
             start_timestamp=self.start_time,
             party_size=self.party_size(),
-            name=game or None
-        )
+            name=game or None,
+            activity_type=self.activity_var.get(),
+            status_display_type=self.status_display_var.get(),
+            details_url=self.details_url_entry.get().strip() or None,
+            state_url=self.state_url_entry.get().strip() or None,
+            large_url=self.large_url_entry.get().strip() or None,
+            small_url=self.small_url_entry.get().strip() or None,
+            buttons=self.presence_buttons(),
+        ))
 
         if success:
             self.applied = self.presence_fields()
@@ -1407,17 +1496,41 @@ That's it! Click "Load" to import your games from Google Sheets.
                 self.log_message("Discord kept your application's name as the activity title. "
                                  "Rename the app in the Developer Portal to change it.")
             self.refresh_primary_button()
+        elif self.rpc.is_connected():
+            reason = self.rpc.last_error or "unknown error"
+            self.log_message(f"ERROR: Failed to update presence: {reason}")
+            messagebox.showerror("Error", f"Failed to update presence.\n\n{reason}")
         else:
-            self.log_message("ERROR: Failed to update presence")
-            messagebox.showerror("Error", "Failed to update presence. Check the log for details.")
-    
+            messagebox.showerror("Connection Lost",
+                                 "Lost the connection to Discord and couldn't reconnect.\n\n"
+                                 "Make sure Discord is running, then connect again.")
+
+    def send_to_discord(self, action):
+        """Run an RPC call; if Discord dropped the pipe (e.g. it restarted), reconnect and retry once."""
+        if action():
+            return True
+        if self.rpc.is_connected():
+            return False  # Discord answered but refused; reconnecting won't help
+        self.log_message("WARNING: Lost connection to Discord, reconnecting...")
+        if self.rpc.connect():
+            self.set_connected(True)
+            self.log_message("Reconnected to Discord")
+            if action():
+                return True
+            if self.rpc.is_connected():
+                return False
+        self.session_logger.stop("disconnect")
+        self.set_connected(False)
+        self.log_message("ERROR: Could not reconnect to Discord")
+        return False
+
     def clear_presence(self):
         """Clear Discord Rich Presence."""
         if not self.rpc or not self.rpc.is_connected():
             messagebox.showwarning("Not Connected", "Please connect to Discord first.")
             return
-        
-        if self.rpc.clear_presence():
+
+        if self.send_to_discord(self.rpc.clear_presence):
             self.session_logger.stop("clear")
             self.start_time = None
             self.applied = None

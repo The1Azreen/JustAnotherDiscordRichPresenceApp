@@ -10,6 +10,8 @@ A Python application with a graphical user interface (GUI) that allows you to di
 - 🔄 **Real-Time Updates**: Change your Discord status instantly
 - ⏱️ **Elapsed Time**: Optional elapsed time display
 - 👥 **Party Size**: Show "(1 of 4)" next to your status
+- 🎬 **Activity Type**: Show Playing, Watching, Listening to or Competing in, and choose whether your member-list status shows the game name, state or details
+- 🔗 **Links and Buttons**: Make the details, state and images clickable, and add up to two link buttons
 - 🔍 **Game Search**: Type to filter your game list, or enter any name
 - 📝 **Customizable**: Edit all presence fields directly in the UI
 - 💾 **Persistent Config**: Save your Discord Client ID in a config file
@@ -37,7 +39,7 @@ The UI is a retro desktop styled after [the1azreen.neocities.org](https://the1az
 
 ## Prerequisites
 
-- Python 3.7 or higher
+- Python 3.9 or higher (required by pypresence 4.6)
 - Discord Desktop App (must be running)
 - Discord Developer Application (for Client ID)
 
@@ -168,7 +170,17 @@ The game database can be stored in either:
 | **Small Image** | Image URL or asset key for the small image | https://…/logo.png |
 | **Small Image Text** | Hover text for small image | Catching Pokemon |
 
-2) Long format (alternative): use columns `Game Title | Field | Value` and put each field in its own row. Supported Fields: `Details`, `State`, `Large Image`, `Large Image Text`, `Small Image`, `Small Image Text`. The app will pivot this into wide format automatically.
+Optional columns (leave them out, or leave cells empty, if you don't need them):
+
+| Column | Description | Example |
+|--------|-------------|---------|
+| **Activity** | `Playing` (default), `Watching`, `Listening` or `Competing` | Watching |
+| **Details Link** / **State Link** | http(s) link opened by clicking that line | https://bulbapedia.bulbagarden.net |
+| **Large Image Link** / **Small Image Link** | http(s) link opened by clicking that image | https://…/store-page |
+| **Button 1 Label** / **Button 1 URL** | A link button under your status (label up to 32 characters) | Pokédex / https://… |
+| **Button 2 Label** / **Button 2 URL** | A second button | |
+
+2) Long format (alternative): use columns `Game Title | Field | Value` and put each field in its own row. Supported Fields: `Details`, `State`, `Large Image`, `Large Image Text`, `Small Image`, `Small Image Text`, plus the optional columns above. The app will pivot this into wide format automatically.
 
 ### Multi-Sheet by Console
 

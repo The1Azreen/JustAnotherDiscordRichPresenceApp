@@ -18,6 +18,18 @@ except Exception:
     GoogleAuthError = Exception
 
 
+# Columns of a game row. Only 'Game Title' is required; missing columns are left empty.
+GAME_FIELDS = [
+    'Game Title', 'Details', 'State', 'Large Image',
+    'Large Image Text', 'Small Image', 'Small Image Text',
+    # Optional Rich Presence extras
+    'Activity',                     # Playing / Listening to / Watching / Competing in
+    'Details Link', 'State Link',   # opened by clicking that line in Discord
+    'Large Image Link', 'Small Image Link',
+    'Button 1 Label', 'Button 1 URL', 'Button 2 Label', 'Button 2 URL',
+]
+
+
 class GameDatabase:
     """Handles reading and managing game data from local files and Google Sheets."""
     
@@ -60,10 +72,7 @@ class GameDatabase:
         df = df.copy()
         df.columns = [str(c).strip() for c in df.columns]
 
-        expected_cols = [
-            'Game Title', 'Details', 'State', 'Large Image',
-            'Large Image Text', 'Small Image', 'Small Image Text'
-        ]
+        expected_cols = GAME_FIELDS
 
         # Detect long format
         if {'Game Title', 'Field', 'Value'}.issubset(set(df.columns)):
@@ -184,10 +193,7 @@ class GameDatabase:
         except Exception as e:
             print(f"Error loading from Google Sheets: {e}")
             # Create empty dataframe with expected columns
-            self.games_data = pd.DataFrame(columns=[
-                'Game Title', 'Details', 'State', 'Large Image', 
-                'Large Image Text', 'Small Image', 'Small Image Text'
-            ])
+            self.games_data = pd.DataFrame(columns=GAME_FIELDS)
             return False
     
     def load_from_local_file(self):
@@ -242,11 +248,7 @@ class GameDatabase:
             
             # Normalize columns
             self.games_data.columns = [str(c).strip() for c in self.games_data.columns]
-            expected_cols = [
-                'Game Title', 'Details', 'State', 'Large Image',
-                'Large Image Text', 'Small Image', 'Small Image Text',
-                'Console'
-            ]
+            expected_cols = GAME_FIELDS + ['Console']
             for col in expected_cols:
                 if col not in self.games_data.columns:
                     self.games_data[col] = ""
@@ -263,10 +265,7 @@ class GameDatabase:
         except Exception as e:
             print(f"Error loading local database: {e}")
             # Create empty dataframe with expected columns
-            self.games_data = pd.DataFrame(columns=[
-                'Game Title', 'Details', 'State', 'Large Image', 
-                'Large Image Text', 'Small Image', 'Small Image Text', 'Console'
-            ])
+            self.games_data = pd.DataFrame(columns=GAME_FIELDS + ['Console'])
             self.games_by_console = {}
             return False
     
