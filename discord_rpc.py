@@ -3,9 +3,10 @@ Discord Rich Presence integration module.
 """
 from pypresence import Presence
 from pypresence.exceptions import (DiscordNotFound, InvalidPipe, InvalidID, DiscordError,
-                                   PipeClosed, ResponseTimeout, ServerError)
+                                   PipeClosed, ResponseTimeout, ServerError, ConnectionTimeout)
 from pypresence.types import ActivityType, StatusDisplayType
 from pypresence.utils import get_ipc_path
+import asyncio
 import json
 import struct
 import time
@@ -27,6 +28,7 @@ STATUS_DISPLAY_TYPES = {
     "Details": StatusDisplayType.DETAILS,
 }
 
+CONNECT_TIMEOUT = 5  # seconds
 MAX_BUTTONS = 2
 MAX_BUTTON_LABEL = 32
 MAX_BUTTON_URL = 512
@@ -39,6 +41,51 @@ CONNECTION_ERRORS = (PipeClosed, ResponseTimeout, ConnectionError, OSError, Asse
 def is_link(url):
     """Discord only accepts http(s) links for buttons and clickable fields."""
     return bool(url) and str(url).lower().startswith(("http://", "https://"))
+
+
+# Discord rejects text fields (details, state, image hover text) outside these lengths
+TEXT_MIN, TEXT_MAX = 2, 128
+
+
+def text_problem(value):
+    """Why Discord would reject this text field, or None. Empty means 'not shown'."""
+    value = str(value or "").strip()
+    if not value:
+        return None
+    if len(value) < TEXT_MIN:
+        return f"Discord needs at least {TEXT_MIN} characters here, or leave it empty."
+    if len(value) > TEXT_MAX:
+        return f"Discord allows at most {TEXT_MAX} characters here ({len(value)} now)."
+    return None
+
+
+def link_problem(value):
+    """Why Discord would reject this link, or None. Empty means no link."""
+    value = str(value or "").strip()
+    if not value:
+        return None
+    if not is_link(value):
+        return "Links must start with http:// or https://."
+    if len(value) > MAX_BUTTON_URL:
+        return f"Links can be at most {MAX_BUTTON_URL} characters ({len(value)} now)."
+    return None
+
+
+def button_problems(label, url):
+    """(label problem, url problem) for one button; an empty button is fine."""
+    label, url = str(label or "").strip(), str(url or "").strip()
+    if not label and not url:
+        return None, None
+    label_problem = url_problem = None
+    if not label:
+        label_problem = "Add a label, or clear the link to hide this button."
+    elif len(label) > MAX_BUTTON_LABEL:
+        label_problem = f"Button labels can be at most {MAX_BUTTON_LABEL} characters ({len(label)} now)."
+    if not url:
+        url_problem = "Add a link, or clear the label to hide this button."
+    else:
+        url_problem = link_problem(url)
+    return label_problem, url_problem
 
 
 def make_buttons(pairs):
@@ -65,11 +112,17 @@ class _Presence(Presence):
         await self.create_reader_writer(ipc_path)
 
         self.send_data(0, {'v': 1, 'client_id': self.client_id})
-        preamble = await self.sock_reader.read(8)
-        if len(preamble) < 8:
-            raise InvalidPipe
-        code, length = struct.unpack('<ii', preamble)
-        data = json.loads(await self.sock_reader.read(length))
+        # Unlike pypresence, time out here too: a Discord that is still starting up
+        # can accept the pipe and never answer, which would freeze the app
+        try:
+            preamble = await asyncio.wait_for(self.sock_reader.read(8), self.connection_timeout)
+            if len(preamble) < 8:
+                raise InvalidPipe
+            code, length = struct.unpack('<ii', preamble)
+            data = json.loads(await asyncio.wait_for(self.sock_reader.readexactly(length),
+                                                     self.connection_timeout))
+        except (asyncio.TimeoutError, asyncio.IncompleteReadError):
+            raise ConnectionTimeout
         if 'code' in data:
             if data['message'] == 'Invalid Client ID':
                 raise InvalidID
@@ -82,14 +135,16 @@ class _Presence(Presence):
 class DiscordRPC:
     """Handles Discord Rich Presence connection and updates."""
 
-    def __init__(self, client_id):
+    def __init__(self, client_id, pipe=None):
         """
         Initialize Discord RPC client.
 
         Args:
             client_id: Discord application client ID
+            pipe: discord-ipc-N pipe number to use; None picks the first that works
         """
         self.client_id = str(client_id)
+        self.pipe = pipe
         self.rpc = None
         self.connected = False
         self.current_presence = {}
@@ -107,7 +162,8 @@ class DiscordRPC:
         if self.connected:
             return True
         try:
-            self.rpc = _Presence(self.client_id)
+            # Short timeout: this runs on the UI thread, also for background reconnects
+            self.rpc = _Presence(self.client_id, pipe=self.pipe, connection_timeout=CONNECT_TIMEOUT)
             self.rpc.connect()
             self.user = self.rpc.user
             self.connected = True
@@ -132,6 +188,29 @@ class DiscordRPC:
             print(f"Error disconnecting: {e}")
         self.connected = False
         self.rpc = None
+
+    def is_alive(self):
+        """Check, without sending anything, whether Discord still has the pipe open.
+
+        The event loop only runs during calls, so a pipe Discord closed (because
+        it quit or restarted) goes unnoticed until the next update. Running the
+        loop for a moment lets it see the end-of-file. When the pipe is gone,
+        this disconnects and returns False.
+        """
+        if not self.connected or not self.rpc:
+            return False
+        try:
+            self.rpc.loop.run_until_complete(asyncio.sleep(0.05))
+            reader, writer = self.rpc.sock_reader, self.rpc.sock_writer
+            closed = reader is None or reader.at_eof() or writer is None or writer.is_closing()
+        except Exception as e:
+            closed, reason = True, e
+        else:
+            reason = "pipe closed"
+        if closed:
+            self._connection_lost(reason)
+            return False
+        return True
 
     def _connection_lost(self, error):
         """Forget a pipe that Discord has closed, so the app can reconnect."""

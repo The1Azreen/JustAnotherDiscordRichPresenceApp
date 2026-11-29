@@ -14,7 +14,9 @@ A Python application with a graphical user interface (GUI) that allows you to di
 - 🔗 **Links and Buttons**: Make the details, state and images clickable, and add up to two link buttons
 - 🔍 **Game Search**: Type to filter your game list, or enter any name
 - 📝 **Customizable**: Edit all presence fields directly in the UI
-- 💾 **Persistent Config**: Save your Discord Client ID in a config file
+- 💾 **Remembers Everything**: Settings you change in the app are saved to `config.ini`, and your last status is restored (and sent again) the next time you start it
+- 🔁 **Auto-Reconnect**: If Discord quits or restarts, the app reconnects when it's back and sets your status again, keeping the elapsed time
+- ✅ **Field Checks**: Text Discord would reject (too short or long, links without http(s), half-filled buttons) is marked in red before you apply
 - 📊 **Playtime Stats**: Sessions are logged automatically; the Stats tab shows playtime trends, top games and recent sessions
 - 🎨 **Console Themes**: The UI recolours itself for PlayStation, Xbox, Nintendo, Sega, SNK, Bandai or NEC when you switch console
 
@@ -63,8 +65,8 @@ The UI is a retro desktop styled after [the1azreen.neocities.org](https://the1az
    - (Optional) Upload custom images under "Rich Presence > Art Assets"
 
 4. **Configure the app**:
-   - Open `config.ini` (it will be created from `config.ini.example`)
-   - Replace `YOUR_CLIENT_ID_HERE` with your Discord Application ID:
+   - Paste the Application ID into **Settings → Discord Client ID** and connect; the app saves it to `config.ini` for you
+   - Or edit `config.ini` yourself (copy it from `config.ini.example`) and replace `YOUR_CLIENT_ID_HERE`:
      ```ini
      [Discord]
      CLIENT_ID = 123456789012345678
@@ -333,7 +335,7 @@ Open the **Stats** tab to see total playtime, session counts, a playtime chart, 
 - macOS: `~/Library/Application Support/JustAnotherDiscordRichPresenceApp/sessions.db`
 - Linux: `~/.local/share/JustAnotherDiscordRichPresenceApp/sessions.db`
 
-Set the `JADRPA_DATA_DIR` environment variable to use a different folder.
+Your last status is kept in the same folder, as `last_status.json`; delete it to start with an empty form. Set the `JADRPA_DATA_DIR` environment variable to use a different folder.
 
 ### How the data flows
 
@@ -395,7 +397,7 @@ JustAnotherDiscordRichPresenceApp/
 
 ## Configuration Options
 
-Edit `config.ini` to customize behavior:
+Most of these are also in the Settings tab, which saves your changes to `config.ini` (keeping its comments). You can also edit the file yourself:
 
 ```ini
 [Discord]
@@ -403,8 +405,11 @@ Edit `config.ini` to customize behavior:
 CLIENT_ID = YOUR_CLIENT_ID_HERE
 
 [Settings]
-# Automatically connect to Discord on startup
+# Connect on startup, waiting for Discord if needed, and set your last status again
 AUTO_CONNECT = True
+
+# Local game database file (saved when you load one in Settings)
+LOCAL_DATABASE = games_database.xlsx
 
 # Keep the elapsed timer running when you apply a different game
 KEEP_TIMER_ON_SWITCH = False

@@ -10,8 +10,10 @@ import os
 import sys
 import threading
 import urllib.request
+import app_state
 from database import GameDatabase
-from discord_rpc import DiscordRPC, ACTIVITY_TYPES, STATUS_DISPLAY_TYPES, MAX_BUTTON_LABEL, make_buttons
+from discord_rpc import (DiscordRPC, ACTIVITY_TYPES, STATUS_DISPLAY_TYPES, MAX_BUTTON_LABEL, make_buttons,
+                         text_problem, link_problem, button_problems)
 from session_log import SessionLogger, HEARTBEAT_SECONDS
 import pipeline
 import stats
@@ -27,6 +29,8 @@ except ImportError:
 
 
 TAB_NAMES = ("Presence", "Images", "Buttons", "Stats", "Settings", "Log")
+DEFAULT_LOCAL_DB = "games_database.xlsx"
+WATCHDOG_MS = 10_000  # how often to check the Discord connection, and retry when it's gone
 ACTIVITY_CHOICES = tuple(ACTIVITY_TYPES)        # "Playing", "Listening to", ...
 STATUS_CHOICES = tuple(STATUS_DISPLAY_TYPES)    # "Game name", "State", "Details"
 
@@ -58,6 +62,16 @@ class DiscordRPCApp:
         self.credentials_path = ""
         self.idle_minutes = 15
         self.keep_timer = False
+        self.auto_connect = False
+        self.local_db_path = DEFAULT_LOCAL_DB
+        self.want_connection = False  # keep reconnecting until the user disconnects
+        self.waiting_for_discord = False  # "Waiting for Discord" already logged
+        self.last_status = None       # what was last sent to Discord (see remember_status)
+        self.last_applied_fields = None  # presence_fields() when last_status was sent
+        self.field_checks = {}        # entry -> function returning a problem message or None
+        self.field_hints = {}         # entry -> (input box, hint label, normal hint text)
+        self.field_tabs = {}          # entry -> name of the tab it is on
+        self.building_tab = None
         self.current_tab = None
         self.game_titles = []      # all titles for the selected console
         self.loaded_game = None    # database row of the selected game
@@ -79,10 +93,13 @@ class DiscordRPCApp:
         
         # Create UI
         self.create_widgets()
-        
-        # Auto-connect if enabled
-        if getattr(self, 'auto_connect', False) and self.client_id:
-            self.root.after(1000, self.connect_discord)
+        self.restore_last_status()
+
+        # Auto-connect if enabled; the watchdog keeps retrying until Discord is up
+        if self.auto_connect and self.client_id:
+            self.want_connection = True
+            self.root.after(500, self.try_reconnect)
+        self.root.after(WATCHDOG_MS, self.connection_watchdog)
     
     def load_config(self):
         """Load configuration from config.ini file."""
@@ -98,38 +115,43 @@ class DiscordRPCApp:
             print("No configuration file found")
             return
         
+        def get_bool(section, key, default):
+            try:
+                return config.getboolean(section, key, fallback=default)
+            except ValueError:
+                print(f"config.ini: [{section}] {key} should be True or False; using {default}")
+                return default
+
         # Load Discord settings
-        try:
-            self.client_id = config.get('Discord', 'CLIENT_ID')
-            if self.client_id == "YOUR_CLIENT_ID_HERE":
-                self.client_id = None
-                print("Please set your Discord Client ID in config.ini")
-        except:
+        self.client_id = config.get('Discord', 'CLIENT_ID', fallback='').strip() or None
+        if self.client_id == "YOUR_CLIENT_ID_HERE":
             self.client_id = None
-        
+            print("Please set your Discord Client ID in config.ini")
+
         # Load general settings
-        try:
-            self.auto_connect = config.getboolean('Settings', 'AUTO_CONNECT')
-        except:
-            self.auto_connect = False
-        try:
-            self.keep_timer = config.getboolean('Settings', 'KEEP_TIMER_ON_SWITCH', fallback=False)
-        except ValueError:
-            self.keep_timer = False
+        self.auto_connect = get_bool('Settings', 'AUTO_CONNECT', False)
+        self.keep_timer = get_bool('Settings', 'KEEP_TIMER_ON_SWITCH', False)
+        self.local_db_path = config.get('Settings', 'LOCAL_DATABASE', fallback='').strip() or DEFAULT_LOCAL_DB
         try:
             self.idle_minutes = config.getint('Stats', 'IDLE_MINUTES', fallback=15)
         except ValueError:
+            print("config.ini: [Stats] IDLE_MINUTES should be a whole number; using 15")
             self.idle_minutes = 15
-        
+
         # Load Google Sheets settings
+        self.use_google_sheets = get_bool('GoogleSheets', 'USE_GOOGLE_SHEETS', False)
+        self.google_sheet_url = config.get('GoogleSheets', 'SHEET_URL', fallback='').strip()
+        self.credentials_path = config.get('GoogleSheets', 'CREDENTIALS_PATH', fallback='').strip() or 'credentials.json'
+
+    def save_settings(self, **values):
+        """Write settings to config.ini so they survive a restart.
+
+        Keys are 'SECTION.KEY', e.g. save_settings(**{'Discord.CLIENT_ID': '123'}).
+        """
         try:
-            self.use_google_sheets = config.getboolean('GoogleSheets', 'USE_GOOGLE_SHEETS')
-            self.google_sheet_url = config.get('GoogleSheets', 'SHEET_URL', fallback='')
-            self.credentials_path = config.get('GoogleSheets', 'CREDENTIALS_PATH', fallback='credentials.json')
-        except:
-            self.use_google_sheets = False
-            self.google_sheet_url = ''
-            self.credentials_path = 'credentials.json'
+            app_state.save_config({tuple(k.split('.', 1)): v for k, v in values.items()})
+        except OSError as e:
+            self.log_message(f"WARNING: Could not save settings to config.ini: {e}")
     
     def init_database(self):
         """Initialize the database based on configuration."""
@@ -141,11 +163,11 @@ class DiscordRPCApp:
                     credentials_path=self.credentials_path
                 )
             else:
-                self.db = GameDatabase()
+                self.db = GameDatabase(db_path=self.local_db_path)
         except Exception as e:
             print(f"Error initializing database: {e}")
             # Fallback to local database
-            self.db = GameDatabase()
+            self.db = GameDatabase(db_path=self.local_db_path)
             self.use_google_sheets = False
     
     def create_widgets(self):
@@ -291,30 +313,42 @@ class DiscordRPCApp:
         page.grid(row=0, column=0, sticky="nsew")
         page.inner.configure(padx=24, pady=20)
         self.tabs[name] = page
+        self.building_tab = name
         return theme.Form(page.inner)
 
-    def add_field(self, form, label, hint=None, live_preview=True, reset_key=None):
+    def add_field(self, form, label, hint=None, live_preview=True, reset_key=None, check=None):
         """Add a labelled text input to a form and return the entry.
 
         With reset_key, a button beside the input restores the value from the
-        game database after it has been edited.
+        game database after it has been edited. With check, a function of the
+        entry's text returning a problem message (or None), problems replace
+        the hint in red and block applying the status.
         """
         var = tk.StringVar()
         self.field_vars.append(var)
         if live_preview:
             var.trace_add("write", self.update_preview)
         form.add(theme.section_label(form.body, label), pady=(0, 6))
-        row = tk.Frame(form.body, bg=theme.BG)
+        holder = tk.Frame(form.body, bg=theme.BG)
+        holder.columnconfigure(0, weight=1)
+        row = tk.Frame(holder, bg=theme.BG)
         row.columnconfigure(0, weight=1)
+        row.grid(row=0, column=0, sticky="ew")
         box, entry = theme.make_entry(row, textvariable=var)
         box.grid(row=0, column=0, sticky="ew")
         if reset_key:
             button = self.icon_button(row, "⟲", command=lambda: self.reset_field(entry, reset_key))
             button.grid(row=0, column=1, sticky="ns", padx=(8, 0))
             self.reset_buttons.append((entry, reset_key, button))
-        form.add(row, pady=(0, 0 if hint else 16))
-        if hint:
-            form.add(theme.hint_label(form.body, hint), pady=(6, 16))
+        hint_widget = theme.hint_label(holder, hint or "")
+        hint_widget.grid(row=1, column=0, sticky="ew", pady=(6, 0))
+        if not hint:
+            hint_widget.grid_remove()  # shown only for problems
+        form.add(holder, pady=(0, 16))
+        self.field_tabs[entry] = self.building_tab
+        if check:
+            self.field_checks[entry] = check
+            self.field_hints[entry] = (box, hint_widget, hint or "")
         return entry
 
     def add_choice(self, form, label, choices, hint=None):
@@ -394,15 +428,15 @@ class DiscordRPCApp:
                                                "\"Watching\" for a stream or VOD.")
 
         self.details_entry = self.add_field(form, "Details", "The first line shown under the game name.",
-                                            reset_key='Details')
+                                            reset_key='Details', check=text_problem)
         self.details_url_entry = self.add_field(form, "Details link",
                                                 "Optional http(s) link opened by clicking the details line.",
-                                                reset_key='Details Link')
+                                                reset_key='Details Link', check=link_problem)
         self.state_entry = self.add_field(form, "State", "The second line, e.g. what you're doing in game.",
-                                          reset_key='State')
+                                          reset_key='State', check=text_problem)
         self.state_url_entry = self.add_field(form, "State link",
                                               "Optional http(s) link opened by clicking the state line.",
-                                              reset_key='State Link')
+                                              reset_key='State Link', check=link_problem)
 
         # Party size: "(1 of 4)" after the state line
         form.add(theme.section_label(form.body, "Party size"), pady=(0, 6))
@@ -492,20 +526,20 @@ class DiscordRPCApp:
                                                 reset_key='Large Image')
         self.large_text_entry = self.add_field(form, "Large image text",
                                                "Shown when hovering over the large image.",
-                                               reset_key='Large Image Text')
+                                               reset_key='Large Image Text', check=text_problem)
         self.large_url_entry = self.add_field(form, "Large image link",
                                               "Optional http(s) link opened by clicking the large image.",
-                                              reset_key='Large Image Link')
+                                              reset_key='Large Image Link', check=link_problem)
         form.add(theme.divider(form.body), pady=(4, 20))
         self.small_image_entry = self.add_field(form, "Small image (URL or asset key)",
                                                 "Shown as a badge in the corner of the large image.",
                                                 reset_key='Small Image')
         self.small_text_entry = self.add_field(form, "Small image text",
                                                "Shown when hovering over the small image.",
-                                               reset_key='Small Image Text')
+                                               reset_key='Small Image Text', check=text_problem)
         self.small_url_entry = self.add_field(form, "Small image link",
                                               "Optional http(s) link opened by clicking the small image.",
-                                              reset_key='Small Image Link')
+                                              reset_key='Small Image Link', check=link_problem)
 
     def build_buttons_tab(self):
         """Up to two link buttons shown under the activity."""
@@ -520,8 +554,12 @@ class DiscordRPCApp:
         for n in (1, 2):
             if n > 1:
                 form.add(theme.divider(form.body), pady=(4, 20))
-            label = self.add_field(form, f"Button {n} label", reset_key=f'Button {n} Label')
-            url = self.add_field(form, f"Button {n} link", reset_key=f'Button {n} URL')
+            pair = []  # filled below; each check looks at both halves of its button
+            label = self.add_field(form, f"Button {n} label", reset_key=f'Button {n} Label',
+                                   check=lambda _, p=pair: button_problems(p[0].get(), p[1].get())[0])
+            url = self.add_field(form, f"Button {n} link", reset_key=f'Button {n} URL',
+                                 check=lambda _, p=pair: button_problems(p[0].get(), p[1].get())[1])
+            pair.extend((label, url))
             self.button_entries.append((label, url))
 
     def presence_buttons(self):
@@ -757,15 +795,13 @@ class DiscordRPCApp:
 
         form.add(theme.divider(form.body), pady=(4, 20))
 
-        row = tk.Frame(form.body, bg=theme.BG)
-        row.columnconfigure(0, weight=1)
-        tk.Label(row, text="Keep timer when switching games", bg=theme.BG, fg=theme.TEXT_STRONG,
-                 font=theme.FONT_BODY).grid(row=0, column=0, sticky="w")
-        self.keep_timer_var = tk.BooleanVar(value=self.keep_timer)
-        theme.Toggle(row, variable=self.keep_timer_var).grid(row=0, column=1, sticky="e")
-        form.add(row)
-        form.add(theme.hint_label(form.body, "Your elapsed time won't reset when you apply a different game."),
-                 pady=(6, 0))
+        self.auto_connect_var = self.add_setting_toggle(
+            form, "Connect on startup", self.auto_connect, 'Settings.AUTO_CONNECT',
+            "Connects when the app opens, waiting for Discord if it isn't running yet, and "
+            "sets your last status again.")
+        self.keep_timer_var = self.add_setting_toggle(
+            form, "Keep timer when switching games", self.keep_timer, 'Settings.KEEP_TIMER_ON_SWITCH',
+            "Your elapsed time won't reset when you apply a different game.", pady=(6, 0))
 
         form.add(theme.divider(form.body), pady=20)
 
@@ -796,10 +832,9 @@ class DiscordRPCApp:
             row=0, column=0, columnspan=3, sticky="w", pady=(0, 6))
         box, self.local_file_entry = theme.make_entry(self.local_file_frame)
         box.grid(row=1, column=0, sticky="ew")
-        # Prefill default if exists
-        default_local = 'games_database.xlsx'
-        if os.path.exists(default_local):
-            self.local_file_entry.insert(0, default_local)
+        # The file from config.ini, or the default if it's there
+        if self.local_db_path != DEFAULT_LOCAL_DB or os.path.exists(DEFAULT_LOCAL_DB):
+            self.local_file_entry.insert(0, self.local_db_path)
         self.browse_file_button = theme.FlatButton(self.local_file_frame, text="Browse", variant="secondary",
                                                    command=self.browse_local_file)
         self.browse_file_button.grid(row=1, column=1, sticky="ns", padx=(8, 0))
@@ -841,6 +876,19 @@ class DiscordRPCApp:
                                   command=self.reload_database), sticky="w")
         form.add(theme.hint_label(form.body, "Re-read the current source after editing your games."),
                  pady=(6, 0))
+
+    def add_setting_toggle(self, form, label, value, config_key, hint, pady=(6, 20)):
+        """A labelled on/off switch saved to config.ini whenever it changes."""
+        row = tk.Frame(form.body, bg=theme.BG)
+        row.columnconfigure(0, weight=1)
+        tk.Label(row, text=label, bg=theme.BG, fg=theme.TEXT_STRONG,
+                 font=theme.FONT_BODY).grid(row=0, column=0, sticky="w")
+        var = tk.BooleanVar(value=value)
+        theme.Toggle(row, variable=var).grid(row=0, column=1, sticky="e")
+        form.add(row)
+        form.add(theme.hint_label(form.body, hint), pady=pady)
+        var.trace_add("write", lambda *_: self.save_settings(**{config_key: var.get()}))
+        return var
 
     def build_log_tab(self):
         """Activity log page."""
@@ -933,6 +981,10 @@ class DiscordRPCApp:
         if not self.connected:
             self.primary_button.config(text="Connect to Discord", variant="success",
                                        state=tk.NORMAL, command=self.connect_discord)
+        elif self.field_problems():
+            count = len(self.field_problems())
+            self.primary_button.config(text=f"Fix {count} field{'s' if count != 1 else ''}", variant="danger",
+                                       state=tk.NORMAL, command=self.jump_to_problem)
         elif self.presence_fields() != self.applied:
             self.primary_button.config(text="Apply status", variant="primary",
                                        state=tk.NORMAL, command=self.update_presence)
@@ -1078,6 +1130,7 @@ class DiscordRPCApp:
     def refresh_controls(self):
         """Sync buttons and markers that depend on the current inputs."""
         self.refresh_primary_button()
+        self.show_field_problems(self.field_problems())
         self.time_button.config(variant="icon_active" if self.show_time_var.get() else "icon")
         known = self.game_combo.get().strip() in self.game_titles
         self.game_check.config(fg=theme.GREEN if known else theme.BG)
@@ -1087,10 +1140,12 @@ class DiscordRPCApp:
 
     def tick(self):
         """Once-a-second refresh of timers."""
-        self.update_preview()
-        running = self.connected and self.start_time
-        self.timer_label.config(text=("▶ " if running else "") + self.elapsed_text())
-        self.root.after(1000, self.tick)
+        try:
+            self.update_preview()
+            running = self.connected and self.start_time
+            self.timer_label.config(text=("▶ " if running else "") + self.elapsed_text())
+        finally:
+            self.root.after(1000, self.tick)  # an error once must not stop the refresh for good
 
     def log_message(self, message):
         """Add a message to the activity log."""
@@ -1117,10 +1172,13 @@ class DiscordRPCApp:
             self.log_message("ERROR: Invalid Client ID")
             return
         
+        if client_id != self.client_id:
+            self.save_settings(**{'Discord.CLIENT_ID': client_id})
         self.client_id = client_id
         self.rpc = DiscordRPC(self.client_id)
-        
+
         if self.rpc.connect():
+            self.want_connection = True
             self.set_connected(True)
             self.log_message("Successfully connected to Discord")
         else:
@@ -1131,11 +1189,41 @@ class DiscordRPCApp:
     
     def disconnect_discord(self):
         """Disconnect from Discord Rich Presence."""
+        self.want_connection = False  # don't let the watchdog reconnect
         if self.rpc:
             self.rpc.disconnect()
             self.session_logger.stop("disconnect")
             self.set_connected(False)
             self.log_message("Disconnected from Discord")
+
+    def connection_watchdog(self):
+        """Every few seconds: notice when Discord quits, and reconnect once it's back."""
+        try:
+            if self.connected and self.rpc and not self.rpc.is_alive():
+                self.session_logger.stop("disconnect")
+                self.set_connected(False)
+                self.log_message("WARNING: Discord closed the connection. Reconnecting when it's back...")
+            elif not self.connected and self.want_connection:
+                self.try_reconnect()
+        finally:
+            self.root.after(WATCHDOG_MS, self.connection_watchdog)
+
+    def try_reconnect(self):
+        """Connect without any dialogs (startup and background retries); resend the last status."""
+        if self.connected or not self.client_id:
+            return
+        if not self.rpc or self.rpc.client_id != str(self.client_id):
+            self.rpc = DiscordRPC(self.client_id)
+        if not self.rpc.connect():
+            # Discord isn't running yet; the watchdog tries again
+            if not self.waiting_for_discord:
+                self.waiting_for_discord = True
+                self.log_message(f"Waiting for Discord... ({self.rpc.last_error})")
+            return
+        self.waiting_for_discord = False
+        self.set_connected(True)
+        self.log_message("Connected to Discord")
+        self.resend_last_status()
     
     def reload_database(self):
         """Reload the game database."""
@@ -1217,6 +1305,8 @@ class DiscordRPCApp:
                     titles = []
                 self.set_game_titles(titles)
                 self.log_message("Switched to local file mode")
+                self.use_google_sheets = False
+                self.save_settings(**{'GoogleSheets.USE_GOOGLE_SHEETS': False})
             except Exception as e:
                 self.log_message(f"ERROR: Failed to switch to local file - {e}")
 
@@ -1261,6 +1351,8 @@ class DiscordRPCApp:
             self.log_message(f"Loaded {games_count} games from local file across {len(consoles)} consoles")
             messagebox.showinfo("Success", "Local database loaded successfully!")
             self.use_google_sheets = False
+            self.local_db_path = path
+            self.save_settings(**{'GoogleSheets.USE_GOOGLE_SHEETS': False, 'Settings.LOCAL_DATABASE': path})
         except Exception as e:
             self.log_message(f"ERROR: Failed to load local file - {e}")
             messagebox.showerror("Error", f"Failed to load local file:\n{e}")
@@ -1318,6 +1410,7 @@ class DiscordRPCApp:
                                   f"Loaded {games_count} games from Google Sheets!")
                 self.use_google_sheets = True
                 self.google_sheet_url = sheets_url
+                self.save_settings(**{'GoogleSheets.USE_GOOGLE_SHEETS': True, 'GoogleSheets.SHEET_URL': sheets_url})
             else:
                 raise Exception("Failed to load Google Sheet")
                 
@@ -1450,47 +1543,28 @@ That's it! Click "Load" to import your games from Google Sheets.
         if not self.rpc or not self.rpc.is_connected():
             messagebox.showwarning("Not Connected", "Please connect to Discord first.")
             return
-        
-        # Get values from entries
-        details = self.details_entry.get().strip()
-        state = self.state_entry.get().strip()
-        large_image = self.large_image_entry.get().strip()
-        large_text = self.large_text_entry.get().strip()
-        small_image = self.small_image_entry.get().strip()
-        small_text = self.small_text_entry.get().strip()
-        show_time = self.show_time_var.get()
+        if self.field_problems():
+            self.jump_to_problem()
+            return
 
         # The timer restarts for a different game, unless set to keep it
         game = self.game_combo.get().strip()
         switched = self.applied is not None and self.applied[0] != game
-        if not show_time:
+        if not self.show_time_var.get():
             self.start_time = None
         elif not self.start_time or (switched and not self.keep_timer_var.get()):
             self.start_time = int(time.time())
-        
-        # Update presence
-        success = self.send_to_discord(lambda: self.rpc.update_presence(
-            details=details if details else None,
-            state=state if state else None,
-            large_image=large_image if large_image else None,
-            large_text=large_text if large_text else None,
-            small_image=small_image if small_image else None,
-            small_text=small_text if small_text else None,
-            start_timestamp=self.start_time,
-            party_size=self.party_size(),
-            name=game or None,
-            activity_type=self.activity_var.get(),
-            status_display_type=self.status_display_var.get(),
-            details_url=self.details_url_entry.get().strip() or None,
-            state_url=self.state_url_entry.get().strip() or None,
-            large_url=self.large_url_entry.get().strip() or None,
-            small_url=self.small_url_entry.get().strip() or None,
-            buttons=self.presence_buttons(),
-        ))
+
+        kwargs = self.presence_kwargs()
+        success = self.send_to_discord(
+            lambda: self.rpc.update_presence(start_timestamp=self.start_time, **kwargs))
 
         if success:
+            session = (game or kwargs.get('large_text') or kwargs.get('details'),
+                       self.console_combo.get().strip() or None)
+            self.remember_status(kwargs, session)
             self.applied = self.presence_fields()
-            self.session_logger.start(game or large_text or details, self.console_combo.get().strip() or None)
+            self.session_logger.start(*session)
             self.log_message("Presence updated successfully")
             if game and self.rpc.name_accepted is False:
                 self.log_message("Discord kept your application's name as the activity title. "
@@ -1502,8 +1576,156 @@ That's it! Click "Load" to import your games from Google Sheets.
             messagebox.showerror("Error", f"Failed to update presence.\n\n{reason}")
         else:
             messagebox.showerror("Connection Lost",
-                                 "Lost the connection to Discord and couldn't reconnect.\n\n"
-                                 "Make sure Discord is running, then connect again.")
+                                 "Lost the connection to Discord.\n\n"
+                                 "The app reconnects and sets your status again once Discord is running.")
+
+    def presence_kwargs(self):
+        """The form as DiscordRPC.update_presence arguments (without the timer), JSON-friendly."""
+        def text(entry):
+            return entry.get().strip() or None
+        return {
+            'name': self.game_combo.get().strip() or None,
+            'details': text(self.details_entry),
+            'state': text(self.state_entry),
+            'large_image': text(self.large_image_entry),
+            'large_text': text(self.large_text_entry),
+            'small_image': text(self.small_image_entry),
+            'small_text': text(self.small_text_entry),
+            'party_size': self.party_size(),
+            'activity_type': self.activity_var.get(),
+            'status_display_type': self.status_display_var.get(),
+            'details_url': text(self.details_url_entry),
+            'state_url': text(self.state_url_entry),
+            'large_url': text(self.large_url_entry),
+            'small_url': text(self.small_url_entry),
+            'buttons': self.presence_buttons(),
+        }
+
+    def form_entries(self):
+        """Text inputs saved with the last status, by name."""
+        entries = {
+            'details': self.details_entry, 'details_url': self.details_url_entry,
+            'state': self.state_entry, 'state_url': self.state_url_entry,
+            'large_image': self.large_image_entry, 'large_text': self.large_text_entry,
+            'large_url': self.large_url_entry, 'small_image': self.small_image_entry,
+            'small_text': self.small_text_entry, 'small_url': self.small_url_entry,
+        }
+        for n, (label, url) in enumerate(self.button_entries, start=1):
+            entries[f'button{n}_label'], entries[f'button{n}_url'] = label, url
+        return entries
+
+    def form_state(self):
+        state = {name: entry.get() for name, entry in self.form_entries().items()}
+        state.update(console=self.console_combo.get(), game=self.game_combo.get(),
+                     activity=self.activity_var.get(), status_display=self.status_display_var.get(),
+                     party=[v.get() for v in self.party_vars], show_time=self.show_time_var.get())
+        return state
+
+    def set_form_state(self, state):
+        """Fill the form from form_state() output, e.g. the status saved last time."""
+        console = state.get('console', '')
+        if console and console in self.console_combo['values']:
+            self.console_combo.set(console)
+            self.set_game_titles(self.db.get_all_game_titles_by_console(console))
+        game = state.get('game', '')
+        self.game_combo.set(game)
+        # The database row, so the reset buttons work, without overwriting the saved text
+        self.loaded_game = ((self.db.get_game_data(game, console or None) or self.db.get_game_data(game))
+                            if game in self.game_titles else None)
+        for name, entry in self.form_entries().items():
+            entry.delete(0, tk.END)
+            entry.insert(0, state.get(name, ''))
+        if state.get('activity') in ACTIVITY_CHOICES:
+            self.activity_var.set(state['activity'])
+        if state.get('status_display') in STATUS_CHOICES:
+            self.status_display_var.set(state['status_display'])
+        for var, value in zip(self.party_vars, state.get('party') or ['', '']):
+            var.set(value)
+        self.show_time_var.set(bool(state.get('show_time', True)))
+
+    def remember_status(self, kwargs, session, active=True):
+        """Keep what was sent, to resend after a reconnect and restore on the next start."""
+        self.last_status = {'active': active, 'kwargs': kwargs, 'session': list(session),
+                            'show_time': self.show_time_var.get(), 'form': self.form_state()}
+        self.last_applied_fields = self.presence_fields()
+        self.save_last_status()
+
+    def save_last_status(self):
+        try:
+            app_state.save_last_status(self.last_status)
+        except OSError as e:
+            self.log_message(f"WARNING: Could not save your status for next time: {e}")
+
+    def restore_last_status(self):
+        """Put the last status back in the form on startup (it's sent once Discord connects)."""
+        saved = app_state.load_last_status()
+        if not saved or not isinstance(saved.get('form'), dict) or not isinstance(saved.get('kwargs'), dict):
+            return
+        try:
+            self.set_form_state(saved['form'])
+        except Exception as e:  # a hand-edited or outdated file shouldn't stop the app
+            self.log_message(f"WARNING: Could not restore your last status: {e}")
+            return
+        self.last_status = saved
+        self.last_applied_fields = self.presence_fields()
+        self.update_preview()
+        game = saved['form'].get('game') or 'your status'
+        self.log_message(f"Restored your last status ({game})" +
+                         ("" if saved.get('active') else "; it was cleared, so it won't be sent"))
+
+    def resend_last_status(self):
+        """After connecting in the background, set the last status again (unless it was cleared)."""
+        status = self.last_status
+        if not status or not status.get('active') or not self.connected:
+            return
+        if not status.get('show_time', True):
+            self.start_time = None
+        elif not self.start_time:
+            self.start_time = int(time.time())
+        if self.rpc.update_presence(start_timestamp=self.start_time, **status['kwargs']):
+            self.applied = self.last_applied_fields
+            self.session_logger.start(*status['session'])
+            self.log_message("Your status was set again")
+            self.refresh_primary_button()
+        elif self.rpc.is_connected():
+            self.log_message(f"ERROR: Could not set your status again: {self.rpc.last_error}")
+        else:
+            self.set_connected(False)
+
+    def field_problems(self):
+        """{entry: message} for every input Discord would reject."""
+        problems = {}
+        for entry, check in self.field_checks.items():
+            message = check(entry.get())
+            if message:
+                problems[entry] = message
+        return problems
+
+    def show_field_problems(self, problems):
+        """Swap a field's hint for its problem, in red, and outline the input."""
+        # Tk's focus path, not focus_get(): that raises while a dropdown list has focus
+        focused = str(self.root.tk.call("focus"))
+        for entry, (box, label, hint) in self.field_hints.items():
+            problem = problems.get(entry)
+            text, colour = (problem, theme.RED) if problem else (hint, theme.TEXT_MUTED)
+            if label.cget('text') != text or label.cget('fg').lower() != colour.lower():
+                label.config(text=text, fg=colour)
+                if text:
+                    label.grid()
+                else:
+                    label.grid_remove()
+            if str(entry) != focused:
+                box.config(highlightbackground=theme.RED if problem else theme.BG_HOVER)
+
+    def jump_to_problem(self):
+        """Open the tab of the first field Discord would reject and put the cursor in it."""
+        problems = self.field_problems()
+        if not problems:
+            return
+        entry = next(iter(problems))
+        self.show_tab(self.field_tabs[entry])
+        entry.focus_set()
+        self.log_message(f"WARNING: {problems[entry]}")
 
     def send_to_discord(self, action):
         """Run an RPC call; if Discord dropped the pipe (e.g. it restarted), reconnect and retry once."""
@@ -1532,6 +1754,9 @@ That's it! Click "Load" to import your games from Google Sheets.
 
         if self.send_to_discord(self.rpc.clear_presence):
             self.session_logger.stop("clear")
+            if self.last_status:  # still restored into the form next time, but not sent
+                self.last_status['active'] = False
+                self.save_last_status()
             self.start_time = None
             self.applied = None
             self.log_message("Presence cleared")
