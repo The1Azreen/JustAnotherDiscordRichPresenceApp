@@ -72,7 +72,7 @@ def seconds_since_last_input():
             return 0
         millis = (ctypes.windll.kernel32.GetTickCount() - info.dwTime) & 0xFFFFFFFF
         return millis // 1000
-    except Exception:
+    except (AttributeError, OSError):  # API unavailable: treat the user as active
         return 0
 
 

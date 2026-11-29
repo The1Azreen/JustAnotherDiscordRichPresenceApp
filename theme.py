@@ -20,7 +20,7 @@ def load_fonts():
         for name in os.listdir(FONTS_DIR):
             if name.lower().endswith(".ttf"):
                 ctypes.windll.gdi32.AddFontResourceExW(os.path.join(FONTS_DIR, name), FR_PRIVATE, 0)
-    except Exception:
+    except (AttributeError, OSError):  # not Windows, or no fonts folder: Tk's default fonts are used
         pass
 
 
@@ -258,7 +258,7 @@ def apply_dark_title_bar(window):
         r, g, b = (int(DESKTOP[i:i + 2], 16) for i in (1, 3, 5))
         color = ctypes.c_int(b << 16 | g << 8 | r)
         dwm.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(color), ctypes.sizeof(color))
-    except Exception:
+    except (AttributeError, OSError, tk.TclError):  # not Windows 10/11: keep the default title bar
         pass
 
 

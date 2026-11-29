@@ -105,6 +105,25 @@ class _Presence(Presence):
     """
     user = None
 
+    def connect(self):
+        # pypresence's connect() makes a second event loop and drops the one made
+        # in __init__ without closing it; with reconnect retries every few seconds
+        # that leaks a loop (and its sockets) each time. Use the first one.
+        self.loop.run_until_complete(self.handshake())
+
+    def close_loop(self):
+        """Close the event loop and pipe; safe to call more than once."""
+        writer = self.sock_writer
+        self.sock_writer = None
+        if writer is not None:
+            try:
+                writer.close()
+            except Exception:  # the pipe may already be gone; nothing else to clean up
+                pass
+        if not self.loop.is_closed():
+            self.loop.run_until_complete(asyncio.sleep(0))  # let the transport finish closing
+            self.loop.close()
+
     async def handshake(self):
         ipc_path = get_ipc_path(self.pipe)
         if not ipc_path:
@@ -161,9 +180,9 @@ class DiscordRPC:
         """
         if self.connected:
             return True
+        self.rpc = _Presence(self.client_id, pipe=self.pipe, connection_timeout=CONNECT_TIMEOUT)
         try:
             # Short timeout: this runs on the UI thread, also for background reconnects
-            self.rpc = _Presence(self.client_id, pipe=self.pipe, connection_timeout=CONNECT_TIMEOUT)
             self.rpc.connect()
             self.user = self.rpc.user
             self.connected = True
@@ -173,21 +192,31 @@ class DiscordRPC:
         except Exception as e:
             print(f"Failed to connect to Discord: {e}")
             self.last_error = str(e) or type(e).__name__
+            self.rpc.close_loop()
             self.rpc = None
             self.connected = False
             return False
 
     def disconnect(self):
         """Disconnect from Discord Rich Presence."""
+        rpc, self.rpc = self.rpc, None
+        if rpc is None:
+            self.connected = False
+            return
         try:
-            if self.rpc and self.connected:
-                self.rpc.close()
+            if self.connected:
+                # Tell Discord we're leaving (op 2), as pypresence's close() does
+                rpc.send_data(2, {"v": 1, "client_id": self.client_id})
                 print("Disconnected from Discord RPC")
         except Exception as e:
-            # Closing a pipe Discord already dropped can fail; we're done with it either way
+            # Writing to a pipe Discord already dropped can fail; we're done with it either way
             print(f"Error disconnecting: {e}")
-        self.connected = False
-        self.rpc = None
+        finally:
+            self.connected = False
+            if hasattr(rpc, "close_loop"):
+                rpc.close_loop()
+            else:  # a stand-in client in tests
+                rpc.close()
 
     def is_alive(self):
         """Check, without sending anything, whether Discord still has the pipe open.

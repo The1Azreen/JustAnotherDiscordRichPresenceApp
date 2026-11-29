@@ -1382,32 +1382,18 @@ class DiscordRPCApp:
         source = self.db_source_var.get()
         
         if source == "Google Sheets":
-            # Show Sheets frame and enable widgets
-            try:
-                self.sheets_url_frame.grid()
-            except Exception:
-                pass
+            # Show Sheets frame and enable widgets; hide the local file frame
+            self.sheets_url_frame.grid()
             self.sheets_url_entry.config(state=tk.NORMAL)
             self.load_sheets_button.config(state=tk.NORMAL)
-            # Hide Local frame
-            try:
-                self.local_file_frame.grid_remove()
-            except Exception:
-                pass
+            self.local_file_frame.grid_remove()
             self.log_message("Switched to Google Sheets mode")
         else:
             # Hide Sheets frame and disable widgets
             self.sheets_url_entry.config(state=tk.DISABLED)
             self.load_sheets_button.config(state=tk.DISABLED)
-            try:
-                self.sheets_url_frame.grid_remove()
-            except Exception:
-                pass
-            # Show Local frame
-            try:
-                self.local_file_frame.grid()
-            except Exception:
-                pass
+            self.sheets_url_frame.grid_remove()
+            self.local_file_frame.grid()
             # Switch back to local file using default path if provided
             try:
                 path = self.local_file_entry.get().strip()
