@@ -84,20 +84,13 @@ The UI is a retro desktop styled after [the1azreen.neocities.org](https://the1az
 
 ## Windows Exe
 
-To run the app without Python, download `JustAnotherDRP.exe` from the [Releases](../../releases) page, or build it yourself:
+To run the app without Python, build a standalone exe:
 
 ```bat
 build_exe.bat
 ```
 
 This installs the build tools, then writes `dist\JustAnotherDRP.exe` with the pixel-window icon from `assets\app.ico` (regenerate it with `python tools\make_icon.py`). Put `config.ini` and `games_database.xlsx` (and `credentials.json` if you use Google Sheets) next to the exe; it reads them from its own folder.
-
-**Publishing a release:** push a version tag and GitHub Actions runs the tests, builds the exe and attaches it (with `config.ini.example`) to a new release:
-
-```bash
-git tag v1.2.0
-git push origin v1.2.0
-```
 
 ## Usage
 
@@ -404,7 +397,6 @@ JustAnotherDiscordRichPresenceApp/
 ├── tray.py                 # System tray icon
 ├── autostart.py            # Start with Windows (per-user Run key)
 ├── build_exe.bat           # Builds dist\JustAnotherDRP.exe with PyInstaller
-├── .github/workflows/      # Tests on every push; builds a release for version tags
 ├── assets/app.ico          # App icon
 ├── assets/badges/          # Console badges used as the Discord small image
 ├── fonts/                  # Bundled pixel fonts (Press Start 2P, VT323)
@@ -499,7 +491,7 @@ Run the unit tests:
 python -m unittest discover tests
 ```
 
-They also run on GitHub Actions for every push to `main` and every pull request. On Windows, `tests/test_discord_rpc.py` connects to a stand-in Discord (`tests/fake_discord.py`) on pipe `discord-ipc-5` to check connecting and reconnecting, so your real Discord can stay open.
+On Windows, `tests/test_discord_rpc.py` connects to a stand-in Discord (`tests/fake_discord.py`) on pipe `discord-ipc-5` to check connecting and reconnecting, so your real Discord can stay open.
 
 Test individual modules:
 
