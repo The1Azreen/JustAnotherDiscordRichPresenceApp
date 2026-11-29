@@ -16,6 +16,9 @@ A Python application with a graphical user interface (GUI) that allows you to di
 - 📝 **Customizable**: Edit all presence fields directly in the UI
 - 💾 **Remembers Everything**: Settings you change in the app are saved to `config.ini`, and your last status is restored (and sent again) the next time you start it
 - 🔁 **Auto-Reconnect**: If Discord quits or restarts, the app reconnects when it's back and sets your status again, keeping the elapsed time
+- 🕹️ **PC Game Detection**: Sets your status when a PC game starts (Discord's list of ~10,000 known games, plus your own) and puts your previous status back when it closes
+- ⏳ **Countdown**: Show "1:29:59 left" instead of elapsed time
+- 🗔 **System Tray and Start with Windows**: Minimize to the tray and start at sign-in, so your status is set without opening the window
 - ✅ **Field Checks**: Text Discord would reject (too short or long, links without http(s), half-filled buttons) is marked in red before you apply
 - 📊 **Playtime Stats**: Sessions are logged automatically; the Stats tab shows playtime trends, top games and recent sessions
 - 🎨 **Console Themes**: The UI recolours itself for PlayStation, Xbox, Nintendo, Sega, SNK, Bandai or NEC when you switch console
@@ -181,6 +184,7 @@ Optional columns (leave them out, or leave cells empty, if you don't need them):
 | **Large Image Link** / **Small Image Link** | http(s) link opened by clicking that image | https://…/store-page |
 | **Button 1 Label** / **Button 1 URL** | A link button under your status (label up to 32 characters) | Pokédex / https://… |
 | **Button 2 Label** / **Button 2 URL** | A second button | |
+| **Process** | PC games: executable(s) to detect, separated by commas | hades.exe |
 
 2) Long format (alternative): use columns `Game Title | Field | Value` and put each field in its own row. Supported Fields: `Details`, `State`, `Large Image`, `Large Image Text`, `Small Image`, `Small Image Text`, plus the optional columns above. The app will pivot this into wide format automatically.
 
@@ -335,6 +339,15 @@ Open the **Stats** tab to see total playtime, session counts, a playtime chart, 
 - macOS: `~/Library/Application Support/JustAnotherDiscordRichPresenceApp/sessions.db`
 - Linux: `~/.local/share/JustAnotherDiscordRichPresenceApp/sessions.db`
 
+### PC Game Detection
+
+Turn on **Settings → Detect PC games** and the app checks every 15 seconds for a running PC game. When one starts, it fills in your status (its name and Discord's icon, or your database row if the game has one) and sends it. When the game closes, your previous status comes back, or the status is cleared if there wasn't one. If you set your own status while the game runs, the app leaves it alone.
+
+- Games are recognised by their executable using Discord's public list of detectable games, the one Discord uses for its own "Playing ..." status. The app downloads it once a week to your user data folder (about 1.5 MB after trimming).
+- For games that aren't on that list, add a **Process** column to your database with the executable name, e.g. `MyGame.exe`. These entries win over Discord's list.
+- Only PC games can be detected. Console games, including emulated ones, don't show up as their own process.
+- Discord may show the game twice: once from its own detection and once from this app. To avoid that, turn off **Activity Privacy → Share your detected activities with others** in Discord.
+
 Your last status is kept in the same folder, as `last_status.json`; delete it to start with an empty form. Set the `JADRPA_DATA_DIR` environment variable to use a different folder.
 
 ### How the data flows
@@ -413,6 +426,12 @@ LOCAL_DATABASE = games_database.xlsx
 
 # Keep the elapsed timer running when you apply a different game
 KEEP_TIMER_ON_SWITCH = False
+
+# Hide the window to the system tray when you minimize it
+MINIMIZE_TO_TRAY = False
+
+# Set your status automatically while a PC game is running
+DETECT_GAMES = False
 
 # Update interval in seconds (future feature)
 UPDATE_INTERVAL = 15

@@ -5,12 +5,17 @@ import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 import base64
 import configparser
+import copy
+import queue
 import io
 import os
 import sys
 import threading
 import urllib.request
 import app_state
+import autostart
+import game_detect
+import tray as tray_module
 from database import GameDatabase
 from discord_rpc import (DiscordRPC, ACTIVITY_TYPES, STATUS_DISPLAY_TYPES, MAX_BUTTON_LABEL, make_buttons,
                          text_problem, link_problem, button_problems)
@@ -31,6 +36,25 @@ except ImportError:
 TAB_NAMES = ("Presence", "Images", "Buttons", "Stats", "Settings", "Log")
 DEFAULT_LOCAL_DB = "games_database.xlsx"
 WATCHDOG_MS = 10_000  # how often to check the Discord connection, and retry when it's gone
+DETECT_MS = 15_000    # how often to look for a running PC game
+APP_ICON = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "app.ico")
+MAX_COUNTDOWN_MINUTES = 7 * 24 * 60
+
+
+def countdown_problem(value):
+    """Why the countdown input isn't usable, or None. Empty means no countdown."""
+    value = str(value or "").strip()
+    if not value:
+        return None
+    try:
+        minutes = float(value)
+    except ValueError:
+        return "Enter a number of minutes, e.g. 90 for an hour and a half."
+    if minutes <= 0:
+        return "Enter more than 0 minutes, or leave it empty for the elapsed timer."
+    if minutes > MAX_COUNTDOWN_MINUTES:
+        return f"Enter at most {MAX_COUNTDOWN_MINUTES} minutes (a week)."
+    return None
 ACTIVITY_CHOICES = tuple(ACTIVITY_TYPES)        # "Playing", "Listening to", ...
 STATUS_CHOICES = tuple(STATUS_DISPLAY_TYPES)    # "Game name", "State", "Details"
 
@@ -43,7 +67,7 @@ BADGE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "
 class DiscordRPCApp:
     """Main application window for Discord Rich Presence."""
 
-    def __init__(self, root):
+    def __init__(self, root, start_minimized=False):
         """Initialize the application."""
         self.root = root
         self.root.title("Discord Rich Presence - Game Selector")
@@ -66,6 +90,17 @@ class DiscordRPCApp:
         self.local_db_path = DEFAULT_LOCAL_DB
         self.want_connection = False  # keep reconnecting until the user disconnects
         self.waiting_for_discord = False  # "Waiting for Discord" already logged
+        self.end_time = None          # countdown end (Unix seconds) while a countdown is applied
+        self.applied_countdown = None  # minutes of the countdown last applied
+        self.detect_games = False
+        self.minimize_to_tray = False
+        self.matcher = None           # game_detect.GameMatcher once Discord's game list is loaded
+        self.matcher_loading = False
+        self.scan_running = False
+        self.detected = None          # {'game', 'prev' status, 'overridden'} while a detected game runs
+        self.applying_detected = False
+        self.tray_hint_logged = False
+        self.ui_queue = queue.Queue()  # work handed to the Tk thread by other threads
         self.last_status = None       # what was last sent to Discord (see remember_status)
         self.last_applied_fields = None  # presence_fields() when last_status was sent
         self.field_checks = {}        # entry -> function returning a problem message or None
@@ -94,6 +129,20 @@ class DiscordRPCApp:
         # Create UI
         self.create_widgets()
         self.restore_last_status()
+
+        self.tray = tray_module.Tray(APP_ICON, self.post, on_show=self.show_window,
+                                     on_clear=lambda: self.clear_presence(quiet=True), on_quit=self.on_closing)
+        self.root.bind("<Unmap>", self.on_unmap, add="+")
+        self.root.after(200, self.poll_ui_queue)
+        if start_minimized:
+            self.root.after(300, self.minimize_on_start)
+        try:
+            autostart.refresh()  # keep the sign-in entry pointing at this copy of the app
+        except OSError as e:
+            print(f"Could not update the start-with-Windows entry: {e}")
+        if self.detect_games:
+            self.start_game_detection()
+        self.root.after(DETECT_MS, self.detection_tick)
 
         # Auto-connect if enabled; the watchdog keeps retrying until Discord is up
         if self.auto_connect and self.client_id:
@@ -131,6 +180,8 @@ class DiscordRPCApp:
         # Load general settings
         self.auto_connect = get_bool('Settings', 'AUTO_CONNECT', False)
         self.keep_timer = get_bool('Settings', 'KEEP_TIMER_ON_SWITCH', False)
+        self.detect_games = get_bool('Settings', 'DETECT_GAMES', False)
+        self.minimize_to_tray = get_bool('Settings', 'MINIMIZE_TO_TRAY', False)
         self.local_db_path = config.get('Settings', 'LOCAL_DATABASE', fallback='').strip() or DEFAULT_LOCAL_DB
         try:
             self.idle_minutes = config.getint('Stats', 'IDLE_MINUTES', fallback=15)
@@ -274,7 +325,7 @@ class DiscordRPCApp:
         except Exception as e:
             print(f"Could not load Discord avatar: {e}")
             return
-        self.root.after(0, self.set_avatar, data)
+        self.post(self.set_avatar, data)
 
     def set_avatar(self, data):
         if not self.connected:
@@ -470,7 +521,12 @@ class DiscordRPCApp:
         theme.Toggle(row, variable=self.show_time_var).grid(row=0, column=1, sticky="e")
         form.add(row)
         form.add(theme.hint_label(form.body, "Displays a timer that starts when you apply your status. "
-                                             "Also toggled by the ⌛ button below."), pady=(6, 0))
+                                             "Also toggled by the ⌛ button below."), pady=(6, 16))
+        self.countdown_entry = self.add_field(
+            form, "Countdown (minutes)",
+            "Optional. Shows time left instead of elapsed time, e.g. 90 for a match or a movie. "
+            "It starts when you apply and keeps running when you change other fields.",
+            check=countdown_problem)
 
     def build_preview_card(self, parent):
         """Window mimicking the 'Playing' activity on a Discord profile."""
@@ -796,12 +852,35 @@ class DiscordRPCApp:
         form.add(theme.divider(form.body), pady=(4, 20))
 
         self.auto_connect_var = self.add_setting_toggle(
-            form, "Connect on startup", self.auto_connect, 'Settings.AUTO_CONNECT',
+            form, "Connect on startup", self.auto_connect,
             "Connects when the app opens, waiting for Discord if it isn't running yet, and "
-            "sets your last status again.")
+            "sets your last status again.",
+            lambda on: self.save_settings(**{'Settings.AUTO_CONNECT': on}))
+        if autostart.supported():
+            self.autostart_var = self.add_setting_toggle(
+                form, "Start with Windows", autostart.is_enabled(),
+                "Opens the app minimized when you sign in. Turn on Connect on startup too, so your "
+                "status is set without opening the window.",
+                self.set_autostart)
+        if tray_module.supported():
+            self.minimize_to_tray_var = self.add_setting_toggle(
+                form, "Minimize to tray", self.minimize_to_tray,
+                "Minimizing hides the window to the system tray, where your status keeps running. "
+                "Double-click the tray icon to bring it back.",
+                lambda on: self.save_settings(**{'Settings.MINIMIZE_TO_TRAY': on}))
+        else:
+            self.minimize_to_tray_var = tk.BooleanVar(value=False)
         self.keep_timer_var = self.add_setting_toggle(
-            form, "Keep timer when switching games", self.keep_timer, 'Settings.KEEP_TIMER_ON_SWITCH',
-            "Your elapsed time won't reset when you apply a different game.", pady=(6, 0))
+            form, "Keep timer when switching games", self.keep_timer,
+            "Your elapsed time won't reset when you apply a different game.",
+            lambda on: self.save_settings(**{'Settings.KEEP_TIMER_ON_SWITCH': on}))
+        self.detect_games_var = self.add_setting_toggle(
+            form, "Detect PC games", self.detect_games,
+            "Sets your status when a PC game starts, using Discord's list of known games (plus a "
+            "Process column in your database), and puts your previous status back when it closes. "
+            "Console games can't be detected. Discord may also show the game itself; turn off "
+            "Settings > Activity Privacy > Share your detected activities in Discord if you see it twice.",
+            self.set_detect_games, pady=(6, 0))
 
         form.add(theme.divider(form.body), pady=20)
 
@@ -877,8 +956,8 @@ class DiscordRPCApp:
         form.add(theme.hint_label(form.body, "Re-read the current source after editing your games."),
                  pady=(6, 0))
 
-    def add_setting_toggle(self, form, label, value, config_key, hint, pady=(6, 20)):
-        """A labelled on/off switch saved to config.ini whenever it changes."""
+    def add_setting_toggle(self, form, label, value, hint, on_change, pady=(6, 20)):
+        """A labelled on/off switch; on_change(new value) runs whenever it's flipped."""
         row = tk.Frame(form.body, bg=theme.BG)
         row.columnconfigure(0, weight=1)
         tk.Label(row, text=label, bg=theme.BG, fg=theme.TEXT_STRONG,
@@ -887,8 +966,22 @@ class DiscordRPCApp:
         theme.Toggle(row, variable=var).grid(row=0, column=1, sticky="e")
         form.add(row)
         form.add(theme.hint_label(form.body, hint), pady=pady)
-        var.trace_add("write", lambda *_: self.save_settings(**{config_key: var.get()}))
+        var.trace_add("write", lambda *_: on_change(var.get()))
         return var
+
+    def set_autostart(self, enabled):
+        try:
+            autostart.set_enabled(enabled)
+            self.log_message("Will start with Windows" if enabled else "Won't start with Windows")
+        except OSError as e:
+            self.log_message(f"ERROR: Could not change starting with Windows: {e}")
+
+    def set_detect_games(self, enabled):
+        self.save_settings(**{'Settings.DETECT_GAMES': enabled})
+        if enabled:
+            self.start_game_detection()
+        elif self.detected:
+            self.end_detected_game()
 
     def build_log_tab(self):
         """Activity log page."""
@@ -965,7 +1058,7 @@ class DiscordRPCApp:
                                              self.large_url_entry, self.small_image_entry,
                                              self.small_text_entry, self.small_url_entry)),
                 self.activity_var.get(), self.status_display_var.get(),
-                str(self.presence_buttons()),
+                str(self.presence_buttons()), self.countdown_entry.get().strip(),
                 self.show_time_var.get(), tuple(self.party_size() or ()))
 
     def party_size(self):
@@ -978,6 +1071,8 @@ class DiscordRPCApp:
 
     def refresh_primary_button(self):
         """Connect -> Apply status -> No pending changes, like a save button."""
+        if hasattr(self, "tray"):
+            self.tray.set_title(f"{tray_module.TITLE}\n{self.status_summary()}")
         if not self.connected:
             self.primary_button.config(text="Connect to Discord", variant="success",
                                        state=tk.NORMAL, command=self.connect_discord)
@@ -1003,12 +1098,34 @@ class DiscordRPCApp:
         for value, button in self.source_buttons.items():
             button.config(variant="tab_active" if value == self.db_source_var.get() else "tab")
 
+    @staticmethod
+    def format_duration(seconds):
+        """Seconds as h:mm:ss / m:ss."""
+        hours, rest = divmod(max(int(seconds), 0), 3600)
+        minutes, seconds = divmod(rest, 60)
+        return f"{hours}:{minutes:02}:{seconds:02}" if hours else f"{minutes}:{seconds:02}"
+
     def elapsed_text(self):
         """Elapsed time of the current presence as h:mm:ss / m:ss."""
         seconds = int(time.time()) - self.start_time if (self.connected and self.start_time) else 0
-        hours, rest = divmod(max(seconds, 0), 3600)
-        minutes, seconds = divmod(rest, 60)
-        return f"{hours}:{minutes:02}:{seconds:02}" if hours else f"{minutes}:{seconds:02}"
+        return self.format_duration(seconds)
+
+    def countdown_minutes(self):
+        """Minutes from the countdown input, or None when it's empty or not usable."""
+        value = self.countdown_entry.get().strip()
+        return float(value) if value and not countdown_problem(value) else None
+
+    def countdown_running(self):
+        return bool(self.connected and self.end_time and self.applied is not None)
+
+    def timer_text(self):
+        """(symbol, text) for the preview and taskbar: time left with a countdown, else elapsed."""
+        minutes = (self.countdown_minutes()
+                   if hasattr(self, "countdown_entry") and self.show_time_var.get() else None)
+        if minutes:
+            left = self.end_time - time.time() if self.countdown_running() else minutes * 60
+            return "⏳", self.format_duration(left)
+        return "▶", self.elapsed_text()
 
     def update_preview(self, *_):
         """Refresh the 'Playing' preview card from the current inputs."""
@@ -1057,7 +1174,8 @@ class DiscordRPCApp:
             self.refresh_preview_images()
 
         if self.show_time_var.get():
-            self.preview_timer.config(text=f"▶ {self.elapsed_text()}")
+            symbol, text = self.timer_text()
+            self.preview_timer.config(text=f"{symbol} {text}" + (" left" if symbol == "⏳" else ""))
             self.preview_timer.grid()
         else:
             self.preview_timer.grid_remove()
@@ -1100,7 +1218,7 @@ class DiscordRPCApp:
         except Exception as e:
             print(f"Could not load preview image {url}: {e}")
             image = None
-        self.root.after(0, self.on_preview_image, slot, url, image)
+        self.post(self.on_preview_image, slot, url, image)
 
     def on_preview_image(self, slot, url, image):
         self.image_cache[url] = image
@@ -1142,8 +1260,9 @@ class DiscordRPCApp:
         """Once-a-second refresh of timers."""
         try:
             self.update_preview()
-            running = self.connected and self.start_time
-            self.timer_label.config(text=("▶ " if running else "") + self.elapsed_text())
+            symbol, text = self.timer_text()
+            running = self.countdown_running() if symbol == "⏳" else (self.connected and self.start_time)
+            self.timer_label.config(text=(symbol + " " if running else "") + text)
         finally:
             self.root.after(1000, self.tick)  # an error once must not stop the refresh for good
 
@@ -1239,6 +1358,7 @@ class DiscordRPCApp:
             current_console = self.console_combo.get() if consoles else None
             titles = self.db.get_all_game_titles_by_console(current_console) if current_console else []
             self.set_game_titles(titles)
+            self.reload_game_matcher()
             self.log_message(f"Database reloaded. {sum(len(self.db.get_all_game_titles_by_console(c)) for c in consoles)} games across {len(consoles)} consoles.")
             messagebox.showinfo("Success", "Database reloaded successfully!")
         except Exception as e:
@@ -1352,6 +1472,7 @@ class DiscordRPCApp:
             messagebox.showinfo("Success", "Local database loaded successfully!")
             self.use_google_sheets = False
             self.local_db_path = path
+            self.reload_game_matcher()
             self.save_settings(**{'GoogleSheets.USE_GOOGLE_SHEETS': False, 'Settings.LOCAL_DATABASE': path})
         except Exception as e:
             self.log_message(f"ERROR: Failed to load local file - {e}")
@@ -1411,6 +1532,7 @@ class DiscordRPCApp:
                 self.use_google_sheets = True
                 self.google_sheet_url = sheets_url
                 self.save_settings(**{'GoogleSheets.USE_GOOGLE_SHEETS': True, 'GoogleSheets.SHEET_URL': sheets_url})
+                self.reload_game_matcher()
             else:
                 raise Exception("Failed to load Google Sheet")
                 
@@ -1538,46 +1660,68 @@ That's it! Click "Load" to import your games from Google Sheets.
 
             self.log_message(f"Loaded: {game_title}")
     
-    def update_presence(self):
-        """Update Discord Rich Presence with current values."""
+    def update_presence(self, quiet=False):
+        """Send the form to Discord. With quiet (background use), report problems only in the log.
+
+        Returns True when Discord accepted the status.
+        """
         if not self.rpc or not self.rpc.is_connected():
-            messagebox.showwarning("Not Connected", "Please connect to Discord first.")
-            return
+            if not quiet:
+                messagebox.showwarning("Not Connected", "Please connect to Discord first.")
+            return False
         if self.field_problems():
-            self.jump_to_problem()
-            return
+            if quiet:
+                self.log_message(f"WARNING: Status not set: {next(iter(self.field_problems().values()))}")
+            else:
+                self.jump_to_problem()
+            return False
+        if self.detected and not self.applying_detected:
+            self.detected['overridden'] = True  # your own status wins; don't swap it back later
 
         # The timer restarts for a different game, unless set to keep it
         game = self.game_combo.get().strip()
         switched = self.applied is not None and self.applied[0] != game
+        restart = switched and not self.keep_timer_var.get()
+        countdown = self.countdown_minutes() if self.show_time_var.get() else None
         if not self.show_time_var.get():
             self.start_time = None
-        elif not self.start_time or (switched and not self.keep_timer_var.get()):
+        elif not self.start_time or restart:
             self.start_time = int(time.time())
+        if not countdown:
+            self.end_time = None
+        elif (not self.end_time or restart or countdown != self.applied_countdown
+              or self.end_time <= time.time()):
+            self.end_time = int(time.time() + countdown * 60)
 
         kwargs = self.presence_kwargs()
+        start, end = (None, self.end_time) if countdown else (self.start_time, None)
         success = self.send_to_discord(
-            lambda: self.rpc.update_presence(start_timestamp=self.start_time, **kwargs))
+            lambda: self.rpc.update_presence(start_timestamp=start, end_timestamp=end, **kwargs))
 
         if success:
             session = (game or kwargs.get('large_text') or kwargs.get('details'),
                        self.console_combo.get().strip() or None)
-            self.remember_status(kwargs, session)
+            # A detected game's status is only for this run: don't restore it next start
+            self.remember_status(kwargs, session, persist=not self.applying_detected)
             self.applied = self.presence_fields()
+            self.applied_countdown = countdown
             self.session_logger.start(*session)
             self.log_message("Presence updated successfully")
             if game and self.rpc.name_accepted is False:
                 self.log_message("Discord kept your application's name as the activity title. "
                                  "Rename the app in the Developer Portal to change it.")
             self.refresh_primary_button()
-        elif self.rpc.is_connected():
+            return True
+        if self.rpc.is_connected():
             reason = self.rpc.last_error or "unknown error"
             self.log_message(f"ERROR: Failed to update presence: {reason}")
-            messagebox.showerror("Error", f"Failed to update presence.\n\n{reason}")
-        else:
+            if not quiet:
+                messagebox.showerror("Error", f"Failed to update presence.\n\n{reason}")
+        elif not quiet:
             messagebox.showerror("Connection Lost",
                                  "Lost the connection to Discord.\n\n"
                                  "The app reconnects and sets your status again once Discord is running.")
+        return False
 
     def presence_kwargs(self):
         """The form as DiscordRPC.update_presence arguments (without the timer), JSON-friendly."""
@@ -1618,7 +1762,8 @@ That's it! Click "Load" to import your games from Google Sheets.
         state = {name: entry.get() for name, entry in self.form_entries().items()}
         state.update(console=self.console_combo.get(), game=self.game_combo.get(),
                      activity=self.activity_var.get(), status_display=self.status_display_var.get(),
-                     party=[v.get() for v in self.party_vars], show_time=self.show_time_var.get())
+                     party=[v.get() for v in self.party_vars], show_time=self.show_time_var.get(),
+                     countdown=self.countdown_entry.get())
         return state
 
     def set_form_state(self, state):
@@ -1642,13 +1787,17 @@ That's it! Click "Load" to import your games from Google Sheets.
         for var, value in zip(self.party_vars, state.get('party') or ['', '']):
             var.set(value)
         self.show_time_var.set(bool(state.get('show_time', True)))
+        self.countdown_entry.delete(0, tk.END)
+        self.countdown_entry.insert(0, state.get('countdown', ''))
 
-    def remember_status(self, kwargs, session, active=True):
-        """Keep what was sent, to resend after a reconnect and restore on the next start."""
+    def remember_status(self, kwargs, session, active=True, persist=True):
+        """Keep what was sent, to resend after a reconnect and (with persist) restore on the next start."""
         self.last_status = {'active': active, 'kwargs': kwargs, 'session': list(session),
-                            'show_time': self.show_time_var.get(), 'form': self.form_state()}
+                            'show_time': self.show_time_var.get(), 'form': self.form_state(),
+                            'countdown': self.countdown_minutes(), 'end_time': self.end_time}
         self.last_applied_fields = self.presence_fields()
-        self.save_last_status()
+        if persist:
+            self.save_last_status()
 
     def save_last_status(self):
         try:
@@ -1678,12 +1827,22 @@ That's it! Click "Load" to import your games from Google Sheets.
         status = self.last_status
         if not status or not status.get('active') or not self.connected:
             return
+        countdown = status.get('countdown') if status.get('show_time', True) else None
         if not status.get('show_time', True):
             self.start_time = None
         elif not self.start_time:
             self.start_time = int(time.time())
-        if self.rpc.update_presence(start_timestamp=self.start_time, **status['kwargs']):
+        if countdown:
+            # Keep counting down to the same moment; start again if it has passed
+            saved_end = self.end_time or status.get('end_time')
+            self.end_time = saved_end if saved_end and saved_end > time.time() else int(time.time() + countdown * 60)
+            status['end_time'] = self.end_time
+        else:
+            self.end_time = None
+        start, end = (None, self.end_time) if countdown else (self.start_time, None)
+        if self.rpc.update_presence(start_timestamp=start, end_timestamp=end, **status['kwargs']):
             self.applied = self.last_applied_fields
+            self.applied_countdown = countdown
             self.session_logger.start(*status['session'])
             self.log_message("Your status was set again")
             self.refresh_primary_button()
@@ -1746,11 +1905,14 @@ That's it! Click "Load" to import your games from Google Sheets.
         self.log_message("ERROR: Could not reconnect to Discord")
         return False
 
-    def clear_presence(self):
+    def clear_presence(self, quiet=False):
         """Clear Discord Rich Presence."""
         if not self.rpc or not self.rpc.is_connected():
-            messagebox.showwarning("Not Connected", "Please connect to Discord first.")
+            if not quiet:
+                messagebox.showwarning("Not Connected", "Please connect to Discord first.")
             return
+        if self.detected and not self.applying_detected:
+            self.detected['overridden'] = True
 
         if self.send_to_discord(self.rpc.clear_presence):
             self.session_logger.stop("clear")
@@ -1758,6 +1920,7 @@ That's it! Click "Load" to import your games from Google Sheets.
                 self.last_status['active'] = False
                 self.save_last_status()
             self.start_time = None
+            self.end_time = None
             self.applied = None
             self.log_message("Presence cleared")
             self.refresh_primary_button()
@@ -1767,22 +1930,209 @@ That's it! Click "Load" to import your games from Google Sheets.
     def on_closing(self):
         """Handle application closing."""
         self.session_logger.stop("exit")
+        self.tray.stop()
         if self.rpc and self.rpc.is_connected():
             self.rpc.disconnect()
         self.root.destroy()
 
+    # ------------------------------------------------------------ background work and the tray
+
+    def post(self, func, *args):
+        """Run func(*args) on the Tk thread; safe to call from any thread."""
+        self.ui_queue.put((func, args))
+
+    def poll_ui_queue(self):
+        try:
+            while True:
+                func, args = self.ui_queue.get_nowait()
+                try:
+                    func(*args)
+                except Exception as e:
+                    print(f"Background task failed: {e!r}")
+        except queue.Empty:
+            pass
+        finally:
+            self.root.after(200, self.poll_ui_queue)
+
+    def status_summary(self):
+        """Short description of what Discord shows, for the tray tooltip."""
+        status = self.last_status
+        if not self.connected:
+            return "Not connected to Discord"
+        if not status or not status.get('active') or self.applied is None:
+            return "No status set"
+        kwargs = status['kwargs']
+        return f"{kwargs.get('activity_type') or 'Playing'} {kwargs.get('name') or kwargs.get('details') or ''}".strip()
+
+    def on_unmap(self, event):
+        """Minimizing hides the window to the tray, when that's turned on."""
+        if (event.widget is self.root and self.minimize_to_tray_var.get()
+                and self.root.state() == "iconic"):
+            self.root.after_idle(self.hide_to_tray)
+
+    def hide_to_tray(self):
+        self.tray.set_title(f"{tray_module.TITLE}\n{self.status_summary()}")
+        if not self.tray.show():
+            return False
+        self.root.withdraw()
+        if not self.tray_hint_logged:
+            self.tray_hint_logged = True
+            self.log_message("Running in the system tray. Double-click its icon to open the window again.")
+        return True
+
+    def show_window(self):
+        self.root.deiconify()
+        self.root.lift()
+        self.root.focus_force()
+        self.tray.hide()
+
+    def minimize_on_start(self):
+        """Started with --minimized (e.g. at sign-in): go to the tray, or the taskbar without it."""
+        if not (self.minimize_to_tray_var.get() and self.hide_to_tray()):
+            self.root.iconify()
+
+    # ------------------------------------------------------------ PC game detection
+
+    def start_game_detection(self):
+        """Load Discord's game list (downloaded weekly) off the UI thread, then start matching."""
+        if self.matcher is not None or self.matcher_loading:
+            return
+        self.matcher_loading = True
+        custom = self.db.process_list() if self.db else []
+
+        def load():
+            try:
+                matcher = game_detect.GameMatcher(game_detect.load_detectable(), custom)
+            except Exception as e:
+                print(f"Could not load the game list: {e!r}")
+                matcher = game_detect.GameMatcher((), custom)
+            self.post(self.on_matcher_ready, matcher)
+        threading.Thread(target=load, daemon=True).start()
+
+    def on_matcher_ready(self, matcher):
+        self.matcher, self.matcher_loading = matcher, False
+        if game_detect.psutil is None:
+            self.log_message("WARNING: Game detection needs the psutil package (pip install psutil)")
+        elif len(matcher):
+            self.log_message(f"Game detection on: {len(matcher)} game executables known")
+            self.detection_tick(reschedule=False)
+        else:
+            self.log_message("WARNING: Couldn't get Discord's game list; only games with a "
+                             "Process column in your database will be detected")
+
+    def reload_game_matcher(self):
+        """Rebuild after the database changes, so its Process column is picked up."""
+        self.matcher = None
+        if self.detect_games_var.get():
+            self.start_game_detection()
+
+    def detection_tick(self, reschedule=True):
+        """Every few seconds, list processes in a thread (it takes about a second)."""
+        try:
+            if self.detect_games_var.get() and self.matcher is not None and not self.scan_running:
+                self.scan_running = True
+                matcher = self.matcher
+
+                def scan():
+                    try:
+                        games = matcher.running_games(game_detect.running_processes())
+                    except Exception as e:
+                        print(f"Process scan failed: {e!r}")
+                        games = None
+                    self.post(self.on_running_games, games)
+                threading.Thread(target=scan, daemon=True).start()
+        finally:
+            if reschedule:
+                self.root.after(DETECT_MS, self.detection_tick)
+
+    def on_running_games(self, games):
+        self.scan_running = False
+        if games is None or not self.detect_games_var.get():
+            return
+        names = [g['name'] for g in games]
+        if self.detected:
+            if self.detected['game']['name'] in names:
+                return  # still playing
+            self.end_detected_game()
+        if games and self.connected:
+            self.start_detected_game(games[0])
+
+    def start_detected_game(self, game):
+        """Fill the form for a game that just started and send it, remembering what was set before."""
+        prev = copy.deepcopy(self.last_status)
+        title, console = game['name'], game['console']
+        if console in self.console_combo['values']:
+            state = {'console': console}
+        else:
+            # Not a database console (e.g. "PC"): show it without loading another console's games
+            self.console_combo.set(console)
+            self.set_game_titles([])
+            state = {}
+        state.update(game=title, activity=ACTIVITY_CHOICES[0], status_display=STATUS_CHOICES[0], show_time=True)
+        self.set_form_state(state)
+        if self.loaded_game:  # the game is in your database: use its text and images
+            for entry, key, _ in self.reset_buttons:
+                self.reset_field(entry, key)
+        else:  # only in Discord's list: its name and icon
+            icon = game_detect.icon_url(game)
+            if icon:
+                self.large_image_entry.insert(0, icon)
+            self.large_text_entry.insert(0, title if len(title) >= 2 else '')
+        self.start_time = None  # a new game, a new timer
+        self.end_time = None
+        self.applying_detected = True
+        try:
+            ok = self.update_presence(quiet=True)
+        finally:
+            self.applying_detected = False
+        if ok:
+            self.detected = {'game': game, 'prev': prev, 'overridden': False}
+            self.log_message(f"Detected {title}; status set")
+
+    def end_detected_game(self):
+        """The detected game closed: put back the status from before it, or clear it."""
+        detected, self.detected = self.detected, None
+        title = detected['game']['name']
+        if detected['overridden']:
+            self.log_message(f"{title} closed; keeping the status you set")
+            return
+        prev = detected['prev']
+        if prev:
+            self.set_form_state(prev['form'])
+        self.last_status = prev
+        self.last_applied_fields = self.presence_fields() if prev else None
+        self.start_time = self.end_time = None
+        if not self.connected:
+            self.log_message(f"{title} closed")
+            return
+        if prev and prev.get('active'):
+            self.applied = None
+            self.resend_last_status()
+            self.log_message(f"{title} closed; your previous status is back")
+        else:
+            self.applying_detected = True
+            try:
+                if self.rpc.clear_presence():
+                    self.session_logger.stop("clear")
+                    self.applied = None
+                    self.refresh_primary_button()
+            finally:
+                self.applying_detected = False
+            self.log_message(f"{title} closed; status cleared")
+
 
 def main():
     """Main entry point for the application."""
+    # Look for config.ini and the database next to the exe (or main.py), even when
+    # started from a shortcut or at sign-in with another working directory
     if getattr(sys, "frozen", False):
-        # Packaged exe: look for config.ini and the database next to the exe,
-        # even when launched from a shortcut with another working directory
         os.chdir(os.path.dirname(sys.executable))
+    else:
+        os.chdir(os.path.dirname(os.path.abspath(__file__)))
     root = tk.Tk()
-    icon = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "app.ico")
-    if os.path.exists(icon):
-        root.iconbitmap(default=icon)
-    app = DiscordRPCApp(root)
+    if os.path.exists(APP_ICON):
+        root.iconbitmap(default=APP_ICON)
+    app = DiscordRPCApp(root, start_minimized=autostart.MINIMIZED_FLAG in sys.argv[1:])
     theme.apply_dark_title_bar(root)
     root.protocol("WM_DELETE_WINDOW", app.on_closing)
     root.mainloop()

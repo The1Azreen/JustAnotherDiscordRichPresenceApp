@@ -27,6 +27,7 @@ GAME_FIELDS = [
     'Details Link', 'State Link',   # opened by clicking that line in Discord
     'Large Image Link', 'Small Image Link',
     'Button 1 Label', 'Button 1 URL', 'Button 2 Label', 'Button 2 URL',
+    'Process',                      # PC games: executable(s) to detect, e.g. hades.exe
 ]
 
 
@@ -400,6 +401,21 @@ class GameDatabase:
         return self.load_database()
 
     # Backwards-compat convenience alias
+    def process_list(self):
+        """[(executable, game title, console)] from the optional 'Process' column.
+
+        A cell can hold several executables separated by commas or semicolons.
+        """
+        df = self.games_data
+        if df is None or df.empty or 'Process' not in df.columns:
+            return []
+        result = []
+        for _, row in df[df['Process'].astype(str).str.strip() != ''].iterrows():
+            for exe in str(row['Process']).replace(';', ',').split(','):
+                if exe.strip():
+                    result.append((exe.strip(), row['Game Title'], row.get('Console', '')))
+        return result
+
     def get_games_by_console(self, console):
         return self.get_all_game_titles_by_console(console)
 

@@ -220,7 +220,7 @@ class DiscordRPC:
 
     def update_presence(self, details=None, state=None, large_image=None,
                         large_text=None, small_image=None, small_text=None,
-                        start_timestamp=None, party_size=None, name=None,
+                        start_timestamp=None, end_timestamp=None, party_size=None, name=None,
                         activity_type=None, status_display_type=None,
                         details_url=None, state_url=None, large_url=None,
                         small_url=None, buttons=None):
@@ -237,6 +237,7 @@ class DiscordRPC:
             small_image: Asset name or URL for small image
             small_text: Hover text for small image
             start_timestamp: Unix timestamp (seconds) for elapsed time
+            end_timestamp: Unix timestamp (seconds); Discord counts down to it ("2:15 left")
             party_size: [current, max] shown as "(1 of 4)" after the state
             activity_type: an ACTIVITY_TYPES label or ActivityType ("Playing" by default)
             status_display_type: a STATUS_DISPLAY_TYPES label or StatusDisplayType;
@@ -269,6 +270,7 @@ class DiscordRPC:
             'small_text': str(small_text) if small_text else None,
             # pypresence 4.6.2 sends timestamps as given; Discord's RPC takes seconds
             'start': int(start_timestamp) if start_timestamp else None,
+            'end': int(end_timestamp) if end_timestamp else None,
             'party_size': [int(n) for n in party_size] if party_size else None,
             'name': str(name) if name else None,
             'activity_type': activity_type,
