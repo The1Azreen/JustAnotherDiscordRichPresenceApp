@@ -42,6 +42,9 @@ DETECT_MS = 15_000    # how often to look for a running PC game
 APP_ICON = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "app.ico")
 MAX_COUNTDOWN_MINUTES = 7 * 24 * 60
 PREVIEW_FETCH_DELAY_MS = 600  # download a preview image once the link hasn't changed for this long
+COMPACT_FIRST_MS = 30_000          # shrink old play history this long after startup...
+COMPACT_EVERY_MS = 24 * 3600_000   # ...and then once a day
+LOG_MAX_LINES = 1000               # the Log tab keeps this many recent lines
 
 
 def countdown_problem(value):
@@ -137,6 +140,7 @@ class DiscordRPCApp:
         self.current_tab = None
         self.game_titles = []      # all titles for the selected console
         self.loaded_game = None    # database row of the selected game
+        self.form_game = None      # (title, console) whose details the form holds; see on_game_selected
         self.applied = None        # snapshot of the fields last sent to Discord
         self.reset_buttons = []    # (entry, database column, button)
         self.stats_period = "This month"
@@ -156,6 +160,7 @@ class DiscordRPCApp:
         # leaves the PC untouched, so those sessions never pause for idle
         self.session_logger = SessionLogger(idle_minutes=self.idle_minutes,
                                             pauses_when_idle=played_on_pc)
+        self.root.after(COMPACT_FIRST_MS, self.compact_history)
         
         # Initialize database based on config
         self.init_database()
@@ -802,6 +807,22 @@ class DiscordRPCApp:
             self.refresh_stats()
         self.root.after(HEARTBEAT_SECONDS * 1000, self.session_heartbeat)
 
+    def compact_history(self):
+        """Shrink old play history in the background (the stats stay the same); repeats daily."""
+        if not self.session_logger.enabled:
+            return
+        db_path, run_id = self.session_logger.db_path, self.session_logger.run_id
+
+        def work():
+            try:
+                removed = pipeline.compact(db_path, keep_run=run_id)
+                if removed:
+                    print(f"Compacted play history: {removed} rows removed")
+            except Exception as e:  # e.g. the file is busy; try again tomorrow
+                print(f"Could not compact play history: {e!r}")
+        threading.Thread(target=work, daemon=True).start()
+        self.root.after(COMPACT_EVERY_MS, self.compact_history)
+
     def refresh_stats(self):
         """Rebuild the derived tables and redraw the Stats tab."""
         try:
@@ -1396,6 +1417,10 @@ class DiscordRPCApp:
         self.log_text.config(state=tk.NORMAL)
         self.log_text.insert(tk.END, f"[{time.strftime('%H:%M:%S')}] ", "time")
         self.log_text.insert(tk.END, f"{message}\n", tag)
+        # Keep the newest lines only: the app can run for weeks in the tray
+        lines = int(self.log_text.index("end-1c").split(".")[0]) - 1
+        if lines > LOG_MAX_LINES:
+            self.log_text.delete("1.0", f"{lines - LOG_MAX_LINES + 1}.0")
         self.log_text.see(tk.END)
         self.log_text.config(state=tk.DISABLED)
 
@@ -1790,12 +1815,18 @@ That's it! Click "Load" to import your games from Google Sheets.
         if game_title not in self.game_titles:
             self.loaded_game = None
             return
-        if self.loaded_game is not None and self.loaded_game.get('Game Title') == game_title:
+        key = (game_title, self.console_combo.get())
+        if self.loaded_game is not None and self.form_game == key:
             return
         game_data = (self.db.get_game_data(game_title, self.console_combo.get() or None)
                      or self.db.get_game_data(game_title))
         self.loaded_game = game_data
-        
+        if key == self.form_game:
+            # Back to the game whose details are already in the form (e.g. after fixing a
+            # typo in its name): keep your edits rather than reloading them from the database
+            return
+        self.form_game = key
+
         if game_data:
             # Every field with a reset button maps to a database column
             for entry, key, _ in self.reset_buttons:
@@ -1857,6 +1888,7 @@ That's it! Click "Load" to import your games from Google Sheets.
             self.console_combo.set(console)
             self.set_game_titles(self.db.get_all_game_titles_by_console(console))
         self.loaded_game = self.db.get_game_data(title, console)
+        self.form_game = (title, self.console_combo.get())  # the form now matches this saved row
         if not self.local_file_entry.get().strip():  # e.g. the first game created the file
             self.local_file_entry.insert(0, path)
         self.reload_game_matcher()
@@ -1980,6 +2012,7 @@ That's it! Click "Load" to import your games from Google Sheets.
         # The database row, so the reset buttons work, without overwriting the saved text
         self.loaded_game = ((self.db.get_game_data(game, console or None) or self.db.get_game_data(game))
                             if game in self.game_titles else None)
+        self.form_game = (game.strip(), self.console_combo.get())
         for name, entry in self.form_entries().items():
             entry.delete(0, tk.END)
             entry.insert(0, state.get(name, ''))

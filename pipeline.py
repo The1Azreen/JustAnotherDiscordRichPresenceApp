@@ -58,6 +58,11 @@ def build_sessions(events, now=None, current_run=None, max_gap=MAX_GAP_SECONDS,
         if current and run_id != current["run_id"]:
             # The previous app run never logged a stop (crash / killed)
             close(current["last_seen"], "unclean_exit")
+        if kind == "alive":
+            # A compacted stretch of heartbeats with no gaps in it (see compact())
+            if current:
+                current["last_seen"] = max(current["last_seen"], ts)
+            continue
         if current and ts - current["last_seen"] > max_gap and kind != "stop":
             # App was asleep or frozen: end at the last sign of life, then carry on
             game_now, console_now = current["game"], current["console"]
@@ -88,6 +93,84 @@ def build_sessions(events, now=None, current_run=None, max_gap=MAX_GAP_SECONDS,
         else:
             close(current["last_seen"], "unclean_exit")
     return sessions
+
+
+def compactable_heartbeats(events, before, keep_run=None, max_gap=MAX_GAP_SECONDS):
+    """Plan how to shrink old history without changing the sessions built from it.
+
+    Heartbeats only matter for finding gaps. In a stretch of heartbeats where
+    build_sessions finds no gap, only the session's last sign of life at the
+    end of the stretch matters. So the stretch can be replaced by one "alive"
+    event carrying that time, which build_sessions applies without checking
+    for a gap. This follows build_sessions step by step, including heartbeats
+    that are older than earlier ones (the PC clock was turned back).
+
+    Args:
+        events: (id, ts, kind, run_id) in insert order
+        before: only touch events older than this unix time
+        keep_run: run_id to leave alone (the running app's)
+
+    Returns:
+        (ids to delete, [(id, ts)] to turn into "alive" events at that time)
+    """
+    delete, mark = [], []
+    chain = []  # ids of the current stretch of gap-free heartbeats
+    chain_end = None  # the session's last sign of life at the end of the stretch
+    last_seen = None  # as in build_sessions; None while no session is open
+    run = None
+
+    def end_chain():
+        if chain:
+            delete.extend(chain[:-1])
+            mark.append((chain[-1], chain_end))
+            chain.clear()
+
+    for event_id, ts, kind, run_id in events:
+        if run_id != run:
+            last_seen = None  # build_sessions closes a session left open by another run
+            run = run_id
+        continuous = False
+        if kind in ("heartbeat", "alive"):
+            if last_seen is not None and (kind == "alive" or ts - last_seen <= max_gap):
+                last_seen = max(last_seen, ts)
+                continuous = True
+            elif last_seen is not None:
+                last_seen = ts  # a gap: a new session starts at this heartbeat
+        elif kind == "start":
+            last_seen = ts
+        elif kind == "stop":
+            last_seen = None
+        if continuous and ts < before and run_id != keep_run:
+            chain.append(event_id)
+            chain_end = last_seen
+        else:
+            end_chain()
+    end_chain()
+    return delete, mark
+
+
+def compact(db_path=None, now=None, keep_days=2, keep_run=None):
+    """Shrink event history older than keep_days; returns how many rows were removed.
+
+    The sessions and daily totals built afterwards are exactly the same, but
+    a year of play shrinks from hundreds of thousands of heartbeats to a few
+    rows per session, so rebuilding the Stats tab stays quick.
+    """
+    now = int(now if now is not None else time.time())
+    conn = session_log.connect(db_path)
+    try:
+        events = conn.execute("SELECT id, ts, kind, run_id FROM events ORDER BY id").fetchall()
+        delete, mark = compactable_heartbeats(events, before=now - keep_days * 86400, keep_run=keep_run)
+        if delete:
+            with conn:
+                conn.executemany("DELETE FROM events WHERE id = ?", ((i,) for i in delete))
+                conn.executemany("UPDATE events SET kind = 'alive', ts = ? WHERE id = ?",
+                                 ((ts, i) for i, ts in mark))
+        if len(delete) > 10_000:
+            conn.execute("VACUUM")  # give the space back to the disk
+        return len(delete)
+    finally:
+        conn.close()
 
 
 def split_by_day(sessions):

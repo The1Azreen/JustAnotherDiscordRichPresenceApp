@@ -283,6 +283,40 @@ class RecentGamesTests(AppTestCase):
         self.assertEqual(app.rpc.updates, 1)  # nothing sent
 
 
+class FormTests(AppTestCase):
+    def test_retyping_the_games_name_keeps_your_edits(self):
+        app = self.app
+        app.game_combo.set("Okami")
+        app.on_game_selected(None)
+        app.details_entry.delete(0, tk.END)
+        app.details_entry.insert(0, "My own details")
+        app.game_combo.set("Okam")  # deleted a letter...
+        app.on_game_selected(None)
+        app.game_combo.set("Okami")  # ...and typed it back
+        app.on_game_selected(None)
+        self.assertEqual(app.details_entry.get(), "My own details")
+        self.assertIsNotNone(app.loaded_game)  # reset buttons still work
+
+    def test_choosing_another_game_still_loads_its_details(self):
+        app = self.app
+        pd.DataFrame([{"Game Title": "Okami", "Details": "Painting"}, {"Game Title": "Ico", "Details": "Castle"}]
+                     ).to_excel("games_database.xlsx", sheet_name="PS2", index=False)
+        app.db.reload_database()
+        app.set_game_titles(app.db.get_all_game_titles_by_console("PS2"))
+        for game, details in (("Okami", "Painting"), ("Ico", "Castle"), ("Okami", "Painting")):
+            app.game_combo.set(game)
+            app.on_game_selected(None)
+            self.assertEqual(app.details_entry.get(), details)
+
+    def test_log_keeps_the_newest_lines(self):
+        app = self.app
+        for n in range(main.LOG_MAX_LINES + 150):
+            app.log_message(f"message {n}")
+        text = app.log_text.get("1.0", "end-1c").splitlines()
+        self.assertEqual(len(text), main.LOG_MAX_LINES)
+        self.assertTrue(text[-1].endswith(f"message {main.LOG_MAX_LINES + 149}"))
+
+
 class PreviewDownloadTests(AppTestCase):
     def test_typing_a_link_downloads_it_once_typing_pauses(self):
         app = self.app

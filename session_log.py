@@ -45,7 +45,7 @@ def connect(db_path=None):
         CREATE TABLE IF NOT EXISTS events (
             id      INTEGER PRIMARY KEY AUTOINCREMENT,
             ts      INTEGER NOT NULL,   -- unix seconds (UTC)
-            kind    TEXT    NOT NULL,   -- start | stop | heartbeat
+            kind    TEXT    NOT NULL,   -- start | stop | heartbeat | alive (compacted heartbeats)
             game    TEXT,
             console TEXT,
             reason  TEXT,               -- why a session stopped

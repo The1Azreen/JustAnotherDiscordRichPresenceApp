@@ -105,6 +105,93 @@ class DaylightSavingTest(unittest.TestCase):
                          [("2026-03-28", 2), ("2026-03-29", 23), ("2026-03-30", 1)])
 
 
+def random_history(rng, days=6):
+    """Events like the app writes them: runs, games, idle stops, gaps, crashes, clock jumps."""
+    events, ts = [], T0
+    for run in range(rng.randint(2, 5)):
+        run_id = f"run{run}"
+        playing = False
+        for _ in range(rng.randint(20, 300)):
+            roll = rng.random()
+            if not playing or roll < 0.03:
+                events.append((ts, "start", rng.choice(["Hades", "Okami", "Ico"]), "PC", rng.choice([None, "resume"]), run_id))
+                playing = True
+            elif roll < 0.06:
+                # idle stops are back-dated
+                events.append((ts - rng.choice([0, 30, 900]), "stop", None, None, rng.choice(["clear", "idle"]), run_id))
+                playing = False
+            else:
+                events.append((ts, "heartbeat", "Hades", "PC", None, run_id))
+            ts += rng.choice([60] * 20 + [59, 61, 120, 179, 180, 181, 400, 3600, -30])
+        # most runs end cleanly, some crash
+        if rng.random() < 0.7 and playing:
+            events.append((ts, "stop", None, None, "exit", run_id))
+        ts += rng.choice([5, 600, 86400])
+    return events[: max(1, len(events))]
+
+
+def apply_compaction(events, before, keep_run=None):
+    """compactable_heartbeats applied to an in-memory list, as compact() does to the table."""
+    numbered = [(i, e[0], e[1], e[5]) for i, e in enumerate(events)]
+    delete, mark = pipeline.compactable_heartbeats(numbered, before=before, keep_run=keep_run)
+    delete, mark = set(delete), dict(mark)
+    return [(mark[i], "alive", *e[2:]) if i in mark else e
+            for i, e in enumerate(events) if i not in delete]
+
+
+class CompactionTest(unittest.TestCase):
+    def test_sessions_are_identical_after_compaction(self):
+        import random
+        for seed in range(300):
+            rng = random.Random(seed)
+            events = random_history(rng)
+            now = events[-1][0] + rng.choice([0, 60, 9999])
+            current = rng.choice([None, events[-1][5]])
+            before = rng.choice([events[len(events) // 2][0], now + 1])
+            compacted = apply_compaction(events, before, keep_run=current)
+            again = apply_compaction(compacted, before, keep_run=current)  # compacting twice is harmless
+            expected = pipeline.build_sessions(events, now=now, current_run=current)
+            with self.subTest(seed=seed):
+                self.assertEqual(pipeline.build_sessions(compacted, now=now, current_run=current), expected)
+                self.assertEqual(pipeline.build_sessions(again, now=now, current_run=current), expected)
+
+    def test_a_long_session_shrinks_to_a_few_rows(self):
+        events = [ev(0, "start"), *beats(60, 6 * 3600), ev(6 * 3600 + 30, "stop", reason="clear")]
+        compacted = apply_compaction(events, before=T0 + 10 ** 9)
+        self.assertEqual([e[1] for e in compacted], ["start", "alive", "stop"])
+
+    def test_gaps_are_kept(self):
+        # PC asleep for an hour in the middle: still two sessions afterwards
+        events = [ev(0, "start"), *beats(60, 3600), *beats(7200, 9000), ev(9030, "stop", reason="clear")]
+        compacted = apply_compaction(events, before=T0 + 10 ** 9)
+        self.assertEqual(len(pipeline.build_sessions(compacted, now=T0 + 10 ** 6)), 2)
+        self.assertLessEqual(len(compacted), 5)
+
+    def test_compact_leaves_recent_history_and_the_running_app_alone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = os.path.join(tmp, "sessions.db")
+            old = [ev(0, "start"), *beats(60, 7200), ev(7230, "stop", reason="clear")]
+            running = [ev(9 * 86400, "start", run="now"), *beats(9 * 86400 + 60, 9 * 86400 + 3600, run="now")]
+            conn = session_log.connect(db)
+            with conn:
+                conn.executemany(
+                    "INSERT INTO events (ts, kind, game, console, reason, run_id) VALUES (?, ?, ?, ?, ?, ?)",
+                    old + running)
+            conn.close()
+            now = T0 + 10 * 86400
+            before_sessions, _ = pipeline.run(db, now=now, current_run="now")
+            removed = pipeline.compact(db, now=now, keep_run="now")
+            self.assertEqual(removed, len(old) - 3)
+            self.assertEqual(pipeline.run(db, now=now, current_run="now")[0], before_sessions)
+            self.assertEqual(pipeline.compact(db, now=now, keep_run="now"), 0)
+            conn = session_log.connect(db)
+            try:
+                kinds = [k for (k,) in conn.execute("SELECT kind FROM events WHERE run_id = 'now'")]
+            finally:
+                conn.close()
+            self.assertEqual(kinds.count("heartbeat"), 60)  # the running app's heartbeats are untouched
+
+
 class ExportTest(unittest.TestCase):
     def test_exports_the_period_as_readable_csv(self):
         oct5, sep30 = 4 * 86400, -21 * 3600  # T0 is 1 Oct 20:00

@@ -25,7 +25,7 @@ A Python application with a graphical user interface (GUI) that allows you to di
 
 ## Screenshots
 
-The UI is a retro desktop styled after [the1azreen.neocities.org](https://the1azreen.neocities.org/): bordered windows with title bars, bevelled buttons and a taskbar. The colours follow the console you pick: PlayStation, Xbox, Nintendo, Sega, SNK, Bandai or NEC.
+The UI is a retro desktop styled after [the1azreen.neocities.org](https://the1azreen.neocities.org/): bordered windows with title bars, bevelled buttons and a taskbar. Six tabs hold everything: Presence, Images, Buttons, Stats, Settings and Log. The colours follow the console you pick: PlayStation, Xbox, Nintendo, Sega, SNK, Bandai or NEC.
 
 <table>
   <tr>
@@ -101,27 +101,27 @@ This installs the build tools, then writes `dist\JustAnotherDRP.exe` with the pi
    python main.py
    ```
 
-2. **Select "Local File" as the database source**
+2. **Select "Local File" as the database source** in the Settings tab
 
 3. **Connect to Discord**:
    - Make sure Discord is running
-   - Click the "Connect" button
-   - If configured correctly, you'll see "Status: Connected" in green
+   - Click **Connect to Discord** in the taskbar at the bottom
+   - If configured correctly, the header shows "Connected" in green, with your Discord name and avatar
 
-4. **Select a game**:
-   - Choose a game from the dropdown menu
-   - The fields will auto-populate with game data from the database
+4. **Select a game** on the Presence tab:
+   - Pick the console, then the game (type to search)
+   - The fields fill in from your game database, and the preview card shows how it will look
 
 5. **Customize (optional)**:
-   - Edit any field to customize your presence
-   - Modify details, state, images, etc.
+   - Edit any field: details, state, images (Images tab), link buttons (Buttons tab), party size, timer or countdown
+   - Fields Discord would reject are outlined in red, with the reason underneath
 
-6. **Update your presence**:
-   - Click "Update Presence" to apply changes
-   - Your Discord profile will now show the custom status!
+6. **Apply your status**:
+   - Click **Apply status** in the taskbar
+   - Your Discord profile now shows the custom status. The button reads "No pending changes" until you edit something
 
-7. **Clear presence**:
-   - Click "Clear Presence" to remove the Rich Presence
+7. **Clear your status**:
+   - Click **Clear** in the taskbar to remove the Rich Presence
 
 ### Using Google Sheets
 
@@ -339,6 +339,8 @@ Every time you update your presence, the app starts logging a play session for t
 
 Open the **Stats** tab to see total playtime, session counts, a playtime chart, your top games and your recent sessions, for the last 7 days, the last 30 days, this month or all time.
 
+<p align="center"><img src="docs/screenshots/stats.png" alt="Stats tab showing 26 hours played over the last 30 days, with a playtime-per-day chart" width="280"></p>
+
 Click **Export CSV** at the bottom of the Stats tab to save the selected period as two spreadsheet files in a folder you choose:
 
 - `playtime-<period>-<date>-sessions.csv`: one row per session, with local start and end times, hours, game, console and why it ended
@@ -351,6 +353,8 @@ They open in Excel and Google Sheets with accented game names intact. Only your 
 - Windows: `%APPDATA%\JustAnotherDiscordRichPresenceApp\sessions.db`
 - macOS: `~/Library/Application Support/JustAnotherDiscordRichPresenceApp/sessions.db`
 - Linux: `~/.local/share/JustAnotherDiscordRichPresenceApp/sessions.db`
+
+History older than two days is compacted automatically, so the file stays small and the Stats tab stays quick even after years of use. Your totals don't change.
 
 ### PC Game Detection
 
