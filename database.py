@@ -60,10 +60,31 @@ class GameDatabase:
         # Google Sheets client
         self.gc = None
 
+        # Why the last load failed, or None after a successful one
+        self.last_error = None
+
         self.load_database()
 
     @staticmethod
-    def _normalize_sheet_df(df: pd.DataFrame, console_name: str) -> pd.DataFrame:
+    def _cell_text(value):
+        """A cell as text: numbers read from a spreadsheet (1942, or 1942.0 in a
+        column with blanks) become "1942", and blanks become ""."""
+        if value is None or (not isinstance(value, str) and pd.isna(value)):
+            return ""
+        if isinstance(value, float) and value.is_integer():
+            value = int(value)
+        return str(value).strip()
+
+    @classmethod
+    def _clean(cls, df: pd.DataFrame) -> pd.DataFrame:
+        """Make every game field text and drop rows without a game title."""
+        df = df.copy()
+        for col in GAME_FIELDS:
+            df[col] = df[col].map(cls._cell_text) if col in df.columns else ""
+        return df[df['Game Title'] != ""].reset_index(drop=True)
+
+    @classmethod
+    def _normalize_sheet_df(cls, df: pd.DataFrame, console_name: str) -> pd.DataFrame:
         """Normalize a single worksheet DataFrame to wide format with expected columns.
 
         Supports two input formats:
@@ -94,182 +115,135 @@ class GameDatabase:
                     df[col] = ""
             wide = df[expected_cols]
 
-        wide = wide.fillna("")
+        wide = cls._clean(wide)
         wide['Console'] = console_name or 'Unknown'
         return wide
-    
+
     def load_database(self):
-        """Load the game database from local file or Google Sheets."""
-        if self.use_google_sheets:
-            return self.load_from_google_sheets()
-        else:
-            return self.load_from_local_file()
-    
+        """Load the game database from local file or Google Sheets.
+
+        Returns True on success. On failure, returns False, sets last_error, and
+        keeps the games from the last successful load (or an empty database).
+        """
+        try:
+            if self.use_google_sheets:
+                games_data, games_by_console = self.load_from_google_sheets()
+            else:
+                games_data, games_by_console = self.load_from_local_file()
+        except Exception as e:
+            self.last_error = str(e) or type(e).__name__
+            print(f"Error loading database: {self.last_error}")
+            if self.games_data is None:
+                self.games_data = pd.DataFrame(columns=GAME_FIELDS + ['Console'])
+                self.games_by_console = {}
+            return False
+        self.games_data, self.games_by_console = games_data, games_by_console
+        self.last_error = None
+        return True
+
     def load_from_google_sheets(self):
-        """Load game database from Google Sheets.
+        """Read the game database from Google Sheets.
 
         Supports multiple worksheets: each worksheet is treated as a console tab.
         The worksheet title will be used as the 'Console' value.
+
+        Returns (all games, {console: games}); raises if the sheet can't be read.
         """
-        try:
-            if not self.google_sheet_url:
-                raise ValueError("Google Sheets URL not provided")
-            
-            # Set up Google Sheets authentication
-            scopes = [
-                'https://www.googleapis.com/auth/spreadsheets.readonly',
-                'https://www.googleapis.com/auth/drive.readonly'
-            ]
-            
-            # Try service account authentication first
-            if self.credentials_path and os.path.exists(self.credentials_path):
-                try:
-                    if Credentials is None or gspread is None:
-                        raise RuntimeError("Google libraries not installed. Install requirements.")
-                    creds = Credentials.from_service_account_file(
-                        self.credentials_path, scopes=scopes
-                    )
-                    self.gc = gspread.authorize(creds)
-                    print(f"Authenticated with service account from {self.credentials_path}")
-                except Exception as e:
-                    print(f"Service account auth failed: {e}")
-                    raise
-            else:
-                # Try to use gspread's built-in service account discovery
-                try:
-                    if gspread is None:
-                        raise RuntimeError("gspread not installed. Install requirements.")
-                    self.gc = gspread.service_account(filename=self.credentials_path)
-                    print("Authenticated with default service account")
-                except Exception as e:
-                    print(f"Error: Could not authenticate. {e}")
-                    raise ValueError(
-                        "Google Sheets authentication failed. "
-                        "Please provide valid credentials file path."
-                    )
-            
-            # Open the spreadsheet
-            # Try to open by URL first, then by key
+        if not self.google_sheet_url:
+            raise ValueError("Google Sheets URL not provided")
+
+        # Set up Google Sheets authentication
+        scopes = [
+            'https://www.googleapis.com/auth/spreadsheets.readonly',
+            'https://www.googleapis.com/auth/drive.readonly'
+        ]
+
+        # Try service account authentication first
+        if self.credentials_path and os.path.exists(self.credentials_path):
+            if Credentials is None or gspread is None:
+                raise RuntimeError("Google libraries not installed. Install requirements.")
+            creds = Credentials.from_service_account_file(self.credentials_path, scopes=scopes)
+            self.gc = gspread.authorize(creds)
+            print(f"Authenticated with service account from {self.credentials_path}")
+        else:
+            # Try to use gspread's built-in service account discovery
+            if gspread is None:
+                raise RuntimeError("gspread not installed. Install requirements.")
             try:
-                if 'docs.google.com' in self.google_sheet_url:
-                    sheet = self.gc.open_by_url(self.google_sheet_url)
-                else:
-                    # Assume it's a sheet ID/key
-                    sheet = self.gc.open_by_key(self.google_sheet_url)
+                self.gc = gspread.service_account(filename=self.credentials_path)
             except Exception as e:
-                print(f"Error opening sheet: {e}")
-                raise ValueError(
-                    f"Could not open Google Sheet. Make sure:\n"
-                    f"1. The sheet is shared with your service account email\n"
-                    f"2. The URL or ID is correct\n"
-                    f"Error: {e}"
-                )
-            
-            # Read all worksheets and build console mapping
-            self.games_by_console = {}
-            frames = []
-            for ws in sheet.worksheets():
-                ws_title = (ws.title or "").strip()
-                data = ws.get_all_values()
-                if not data or len(data) < 2:
-                    # Skip empty worksheets
-                    continue
-                headers = data[0]
-                rows = data[1:]
-                df = pd.DataFrame(rows, columns=headers)
-                norm = self._normalize_sheet_df(df, ws_title)
+                raise ValueError("Google Sheets authentication failed. "
+                                 f"Please provide valid credentials file path. ({e})")
+            print("Authenticated with default service account")
 
-                console_key = norm['Console'].iloc[0]
-                self.games_by_console[console_key] = norm.copy()
-                frames.append(norm)
-
-            if not frames:
-                raise ValueError("Google Sheet has no valid data in any worksheet")
-
-            # Concatenate all into one DataFrame
-            self.games_data = pd.concat(frames, ignore_index=True)
-            print(f"Loaded {len(self.games_data)} games from Google Sheets across {len(self.games_by_console)} consoles")
-            return True
-            
-        except Exception as e:
-            print(f"Error loading from Google Sheets: {e}")
-            # Create empty dataframe with expected columns
-            self.games_data = pd.DataFrame(columns=GAME_FIELDS)
-            return False
-    
-    def load_from_local_file(self):
-        """Load game database from local Excel or CSV file.
-
-        - If Excel with multiple sheets: each sheet is a console tab.
-        - If single sheet or CSV: treated as a single console named 'All'.
-        """
+        # Open by URL, or treat the text as the sheet ID/key
         try:
-            if not os.path.exists(self.db_path):
-                raise FileNotFoundError(f"Database file not found: {self.db_path}")
-            
-            # Try to read as Excel with multiple sheets
-            if self.db_path.endswith('.xlsx') or self.db_path.endswith('.xls'):
-                try:
-                    xl = pd.read_excel(self.db_path, sheet_name=None)
-                    if isinstance(xl, dict):
-                        self.games_by_console = {}
-                        frames = []
-                        for sheet_name, df in xl.items():
-                            if df is None or df.empty:
-                                continue
-                            norm = self._normalize_sheet_df(df, str(sheet_name).strip())
-                            self.games_by_console[norm['Console'].iloc[0]] = norm.copy()
-                            frames.append(norm)
-
-                        if frames:
-                            self.games_data = pd.concat(frames, ignore_index=True)
-                        else:
-                            # Fallback to single sheet read
-                            self.games_data = pd.read_excel(self.db_path)
-                            self.games_data['Console'] = 'All'
-                    else:
-                        # Single sheet
-                        self.games_data = xl
-                        self.games_data['Console'] = 'All'
-                except Exception:
-                    # Fallback to single sheet
-                    self.games_data = pd.read_excel(self.db_path)
-                    self.games_data['Console'] = 'All'
-            elif self.db_path.endswith('.csv'):
-                self.games_data = pd.read_csv(self.db_path)
-                self.games_data['Console'] = 'All'
+            if 'docs.google.com' in self.google_sheet_url:
+                sheet = self.gc.open_by_url(self.google_sheet_url)
             else:
-                # Try Excel first, then CSV
-                try:
-                    self.games_data = pd.read_excel(self.db_path)
-                    self.games_data['Console'] = 'All'
-                except Exception:
-                    self.games_data = pd.read_csv(self.db_path)
-                    self.games_data['Console'] = 'All'
-            
-            # Normalize columns
-            self.games_data.columns = [str(c).strip() for c in self.games_data.columns]
-            expected_cols = GAME_FIELDS + ['Console']
-            for col in expected_cols:
-                if col not in self.games_data.columns:
-                    self.games_data[col] = ""
-
-            self.games_data = self.games_data[expected_cols].fillna("")
-            if not self.games_by_console:
-                # Build mapping from combined data
-                self.games_by_console = {
-                    c: df.copy() for c, df in self.games_data.groupby('Console')
-                }
-
-            print(f"Loaded {len(self.games_data)} games from local database across {len(self.games_by_console)} consoles")
-            return True
+                sheet = self.gc.open_by_key(self.google_sheet_url)
         except Exception as e:
-            print(f"Error loading local database: {e}")
-            # Create empty dataframe with expected columns
-            self.games_data = pd.DataFrame(columns=GAME_FIELDS + ['Console'])
-            self.games_by_console = {}
-            return False
-    
+            raise ValueError(
+                f"Could not open Google Sheet. Make sure:\n"
+                f"1. The sheet is shared with your service account email\n"
+                f"2. The URL or ID is correct\n"
+                f"Error: {e}"
+            )
+
+        # Read all worksheets and build console mapping
+        frames = {}
+        for ws in sheet.worksheets():
+            data = ws.get_all_values()
+            if not data or len(data) < 2:
+                continue  # empty worksheet
+            df = pd.DataFrame(data[1:], columns=data[0])
+            self._add_console(frames, (ws.title or "").strip(), df)
+
+        if not frames:
+            raise ValueError("Google Sheet has no valid data in any worksheet")
+        games_data = pd.concat(frames.values(), ignore_index=True)
+        print(f"Loaded {len(games_data)} games from Google Sheets across {len(frames)} consoles")
+        return games_data, frames
+
+    def _add_console(self, frames, console, df):
+        """Normalize one sheet into frames[console], skipping sheets without games."""
+        if df is None or df.empty:
+            return
+        norm = self._normalize_sheet_df(df, console)
+        if not norm.empty:
+            frames[norm['Console'].iloc[0]] = norm
+
+    def load_from_local_file(self):
+        """Read the game database from a local Excel or CSV file.
+
+        - Excel: each sheet is a console tab, named after the sheet.
+        - CSV: a single console named 'All'.
+
+        Returns (all games, {console: games}); raises if the file can't be read.
+        """
+        if not os.path.exists(self.db_path):
+            raise FileNotFoundError(f"Database file not found: {self.db_path}")
+
+        frames = {}
+        if self.db_path.lower().endswith('.csv'):
+            self._add_console(frames, 'All', pd.read_csv(self.db_path))
+        else:
+            try:
+                sheets = pd.read_excel(self.db_path, sheet_name=None)
+            except Exception:
+                if self.db_path.lower().endswith(('.xlsx', '.xls')):
+                    raise
+                # Unknown extension and not Excel: try it as CSV
+                sheets = {'All': pd.read_csv(self.db_path)}
+            for sheet_name, df in sheets.items():
+                self._add_console(frames, str(sheet_name).strip(), df)
+
+        columns = GAME_FIELDS + ['Console']
+        games_data = (pd.concat(frames.values(), ignore_index=True) if frames
+                      else pd.DataFrame(columns=columns))
+        print(f"Loaded {len(games_data)} games from local database across {len(frames)} consoles")
+        return games_data, frames
+
     def get_all_game_titles(self):
         """Deprecated. Use get_games_by_console or get_all_game_titles_by_console.
 
@@ -378,27 +352,35 @@ class GameDatabase:
             credentials_path: Path to credentials JSON file
             
         Returns:
-            True if successful, False otherwise
+            True if successful. Otherwise False, with last_error set and the
+            previous source and games kept.
         """
-        self.use_google_sheets = True
-        self.google_sheet_url = google_sheet_url
-        self.credentials_path = credentials_path
-        return self.load_database()
-    
+        return self._switch(use_google_sheets=True, google_sheet_url=google_sheet_url,
+                            credentials_path=credentials_path)
+
     def switch_to_local_file(self, db_path=None):
         """
         Switch from Google Sheets to local file.
-        
+
         Args:
             db_path: Path to local database file (optional)
-            
+
         Returns:
-            True if successful, False otherwise
+            True if successful. Otherwise False, with last_error set and the
+            previous source and games kept.
         """
-        self.use_google_sheets = False
-        if db_path:
-            self.db_path = db_path
-        return self.load_database()
+        return self._switch(use_google_sheets=False, db_path=db_path or self.db_path)
+
+    def _switch(self, **source):
+        """Load from a new source; if that fails, go back to the previous one."""
+        previous = {key: getattr(self, key) for key in source}
+        for key, value in source.items():
+            setattr(self, key, value)
+        if self.load_database():
+            return True
+        for key, value in previous.items():
+            setattr(self, key, value)
+        return False
 
     # Backwards-compat convenience alias
     def process_list(self):

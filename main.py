@@ -55,6 +55,13 @@ def countdown_problem(value):
     if minutes > MAX_COUNTDOWN_MINUTES:
         return f"Enter at most {MAX_COUNTDOWN_MINUTES} minutes (a week)."
     return None
+
+
+def played_on_pc(console):
+    """False for a console the app recognises (PS2, Xbox 360, Switch, Saturn...), else True."""
+    return theme.brand_for(console) == "default"
+
+
 ACTIVITY_CHOICES = tuple(ACTIVITY_TYPES)        # "Playing", "Listening to", ...
 STATUS_CHOICES = tuple(STATUS_DISPLAY_TYPES)    # "Game name", "State", "Details"
 
@@ -97,7 +104,7 @@ class DiscordRPCApp:
         self.matcher = None           # game_detect.GameMatcher once Discord's game list is loaded
         self.matcher_loading = False
         self.scan_running = False
-        self.detected = None          # {'game', 'prev' status, 'overridden'} while a detected game runs
+        self.detected = None          # {'game', 'prev' status, 'overridden', 'failed'?} while a detected game runs
         self.applying_detected = False
         self.tray_hint_logged = False
         self.ui_queue = queue.Queue()  # work handed to the Tk thread by other threads
@@ -121,7 +128,10 @@ class DiscordRPCApp:
         self.load_config()
 
         # Play sessions are logged to the user's app-data folder, not the repo
-        self.session_logger = SessionLogger(idle_minutes=self.idle_minutes)
+        # Idle only means "stepped away" for PC games: playing on a console (PS5, Switch...)
+        # leaves the PC untouched, so those sessions never pause for idle
+        self.session_logger = SessionLogger(idle_minutes=self.idle_minutes,
+                                            pauses_when_idle=played_on_pc)
         
         # Initialize database based on config
         self.init_database()
@@ -257,6 +267,10 @@ class DiscordRPCApp:
         self.log_message("Application started. Please connect to Discord.")
         if not self.client_id:
             self.log_message("WARNING: Client ID not configured. Please enter your Discord Client ID.")
+        no_database_yet = (not self.db.use_google_sheets and self.db.db_path == DEFAULT_LOCAL_DB
+                           and not os.path.exists(DEFAULT_LOCAL_DB))
+        if self.db.last_error and not no_database_yet:
+            self.log_message(f"WARNING: Could not load your game database: {self.db.last_error}")
 
     def build_header(self):
         """Top bar with avatar, connection status and shortcut icons."""
@@ -673,7 +687,8 @@ class DiscordRPCApp:
         form.add(self.recent_frame, pady=(0, 20))
 
         form.add(theme.divider(form.body), pady=(0, 16))
-        idle = (f"pause after {self.idle_minutes} minutes without keyboard or mouse input"
+        idle = (f"PC games pause after {self.idle_minutes} minutes without keyboard, mouse or "
+                f"Xbox-style controller input (console games don't pause)"
                 if self.idle_minutes else "do not pause when idle")
         form.add(theme.hint_label(form.body,
                                   f"Sessions are logged automatically while your presence is set, and {idle}. "
@@ -1347,7 +1362,8 @@ class DiscordRPCApp:
     def reload_database(self):
         """Reload the game database."""
         try:
-            self.db.reload_database()
+            if not self.db.reload_database():
+                raise RuntimeError(f"{self.db.last_error}\n\nYour games from the last load are still there.")
             # Refresh consoles list
             consoles = self.db.get_consoles()
             self.console_combo['values'] = consoles
@@ -1397,10 +1413,11 @@ class DiscordRPCApp:
             # Switch back to local file using default path if provided
             try:
                 path = self.local_file_entry.get().strip()
-                if self.db:
-                    self.db.switch_to_local_file(db_path=path if path else None)
-                else:
-                    self.db = GameDatabase()
+                if not self.db.switch_to_local_file(db_path=path if path else None):
+                    # Keep the sheet's games (and the saved setting) until a file loads
+                    self.log_message(f"WARNING: Could not load the local file: {self.db.last_error}. "
+                                     "Choose a file and click Load.")
+                    return
                 # Refresh dropdowns
                 consoles = self.db.get_consoles()
                 self.console_combo['values'] = consoles
@@ -1439,11 +1456,9 @@ class DiscordRPCApp:
             messagebox.showerror("File not found", f"The file does not exist:\n{path}")
             return
         try:
-            # Switch database to selected local file
-            if self.db:
-                self.db.switch_to_local_file(db_path=path)
-            else:
-                self.db = GameDatabase()
+            # Switch database to selected local file; on failure the previous games stay
+            if not self.db.switch_to_local_file(db_path=path):
+                raise RuntimeError(self.db.last_error)
             # Refresh consoles and games
             consoles = self.db.get_consoles()
             self.console_combo['values'] = consoles
@@ -1490,18 +1505,8 @@ class DiscordRPCApp:
         try:
             self.log_message(f"Loading Google Sheet: {sheets_url[:50]}...")
             
-            # Update database to use Google Sheets
-            if self.db:
-                success = self.db.switch_to_google_sheets(sheets_url, creds_path)
-            else:
-                self.db = GameDatabase(
-                    use_google_sheets=True,
-                    google_sheet_url=sheets_url,
-                    credentials_path=creds_path
-                )
-                success = True
-            
-            if success:
+            # Update database to use Google Sheets; on failure the previous games stay
+            if self.db.switch_to_google_sheets(sheets_url, creds_path):
                 # Refresh consoles and games from Sheets
                 consoles = self.db.get_consoles()
                 self.console_combo['values'] = consoles
@@ -1520,7 +1525,7 @@ class DiscordRPCApp:
                 self.save_settings(**{'GoogleSheets.USE_GOOGLE_SHEETS': True, 'GoogleSheets.SHEET_URL': sheets_url})
                 self.reload_game_matcher()
             else:
-                raise Exception("Failed to load Google Sheet")
+                raise RuntimeError(self.db.last_error or "Failed to load Google Sheet")
                 
         except Exception as e:
             self.log_message(f"ERROR: Failed to load Google Sheets - {e}")
@@ -2046,6 +2051,8 @@ That's it! Click "Load" to import your games from Google Sheets.
     def start_detected_game(self, game):
         """Fill the form for a game that just started and send it, remembering what was set before."""
         prev = copy.deepcopy(self.last_status)
+        # To put the form (with any unsent edits) and the timers back if Discord won't take it
+        form_before, timers_before = self.form_state(), (self.start_time, self.end_time)
         title, console = game['name'], game['console']
         if console in self.console_combo['values']:
             state = {'console': console}
@@ -2074,11 +2081,29 @@ That's it! Click "Load" to import your games from Google Sheets.
         if ok:
             self.detected = {'game': game, 'prev': prev, 'overridden': False}
             self.log_message(f"Detected {title}; status set")
+            return
+        self.restore_form(form_before)
+        self.start_time, self.end_time = timers_before
+        if self.connected:
+            # Discord or the field checks refused it: trying again every scan would keep
+            # overwriting the form, so leave it until this game closes and starts again
+            self.detected = {'game': game, 'prev': prev, 'overridden': False, 'failed': True}
+            self.log_message(f"Detected {title}, but couldn't set it as your status; "
+                             "your form is unchanged")
+
+    def restore_form(self, state):
+        """set_form_state, also bringing back a console that isn't in the database (e.g. PC)."""
+        if state.get('console') and state['console'] not in self.console_combo['values']:
+            self.console_combo.set(state['console'])
+            self.set_game_titles([])
+        self.set_form_state(state)
 
     def end_detected_game(self):
         """The detected game closed: put back the status from before it, or clear it."""
         detected, self.detected = self.detected, None
         title = detected['game']['name']
+        if detected.get('failed'):
+            return  # it never became your status, so there's nothing to put back
         if detected['overridden']:
             self.log_message(f"{title} closed; keeping the status you set")
             return

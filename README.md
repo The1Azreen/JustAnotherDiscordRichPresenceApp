@@ -329,7 +329,7 @@ CREDENTIALS_PATH = credentials.json
 
 ## Playtime Stats
 
-Every time you update your presence, the app starts logging a play session for that game. The session ends when you switch games, clear your presence, disconnect, close the app, or step away from the PC for longer than `IDLE_MINUTES` (it resumes automatically when you come back).
+Every time you update your presence, the app starts logging a play session for that game. The session ends when you switch games, clear your presence, disconnect, close the app, or step away from the PC for longer than `IDLE_MINUTES` (it resumes automatically when you come back). Using an Xbox-style controller counts as being at the PC. Games on a console the app recognises (PlayStation, Xbox, Nintendo, Sega and the rest of the badge list) never pause for idle, because the PC sits untouched while you play them.
 
 Open the **Stats** tab to see total playtime, session counts, a playtime chart, your top games and your recent sessions, for the last 7 days, the last 30 days, this month or all time.
 
@@ -451,8 +451,9 @@ SHEET_URL =
 CREDENTIALS_PATH = credentials.json
 
 [Stats]
-# End a play session after this many minutes without keyboard/mouse input
-# (it resumes when you come back). 0 disables idle detection.
+# End a PC game's play session after this many minutes without keyboard, mouse
+# or controller input (it resumes when you come back). Console games never
+# pause. 0 disables idle detection.
 IDLE_MINUTES = 15
 ```
 

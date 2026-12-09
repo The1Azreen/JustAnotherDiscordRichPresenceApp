@@ -34,7 +34,8 @@ SHEET_URL =
 CREDENTIALS_PATH = credentials.json
 
 [Stats]
-# End a play session after this many minutes without keyboard/mouse input
-# (it resumes when you come back). 0 disables idle detection.
+# End a PC game's play session after this many minutes without keyboard, mouse
+# or controller input (it resumes when you come back). Console games never
+# pause. 0 disables idle detection.
 IDLE_MINUTES = 15
 
