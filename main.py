@@ -22,6 +22,7 @@ from discord_rpc import (DiscordRPC, ACTIVITY_TYPES, STATUS_DISPLAY_TYPES, MAX_B
                          text_problem, link_problem, button_problems)
 from session_log import SessionLogger, HEARTBEAT_SECONDS
 import pipeline
+import single_instance
 import stats
 import theme
 import time
@@ -40,6 +41,7 @@ WATCHDOG_MS = 10_000  # how often to check the Discord connection, and retry whe
 DETECT_MS = 15_000    # how often to look for a running PC game
 APP_ICON = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "app.ico")
 MAX_COUNTDOWN_MINUTES = 7 * 24 * 60
+PREVIEW_FETCH_DELAY_MS = 600  # download a preview image once the link hasn't changed for this long
 
 
 def countdown_problem(value):
@@ -143,6 +145,8 @@ class DiscordRPCApp:
         self.preview_urls = {}     # slot ("large"/"small") -> URL currently shown
         self.preview_photos = {}   # slot -> PhotoImage, kept alive while displayed
         self.image_cache = {}      # URL -> decoded image, or None if it failed to load
+        self.preview_fetch_jobs = {}  # slot -> pending after() id of a download waiting for typing to pause
+        self.db_loading = False    # a database is loading in the background (see load_database_async)
         
         # Load configuration
         self.load_config()
@@ -159,6 +163,8 @@ class DiscordRPCApp:
         # Create UI
         self.create_widgets()
         self.restore_last_status()
+        if self.sheet_pending:
+            self.load_startup_sheet()
 
         self.tray = tray_module.Tray(APP_ICON, self.post, on_show=self.show_window,
                                      on_clear=lambda: self.clear_presence(quiet=True), on_quit=self.on_closing,
@@ -237,14 +243,22 @@ class DiscordRPCApp:
             self.log_message(f"WARNING: Could not save settings to config.ini: {e}")
     
     def init_database(self):
-        """Initialize the database based on configuration."""
+        """Initialize the database based on configuration.
+
+        A Google Sheet starts empty and is loaded in the background once the
+        window is up (see load_database_async), so a slow connection can't
+        hold up startup.
+        """
+        self.sheet_pending = False
         try:
             if self.use_google_sheets and self.google_sheet_url:
                 self.db = GameDatabase(
                     use_google_sheets=True,
                     google_sheet_url=self.google_sheet_url,
-                    credentials_path=self.credentials_path
+                    credentials_path=self.credentials_path,
+                    load=False,
                 )
+                self.sheet_pending = True
             else:
                 self.db = GameDatabase(db_path=self.local_db_path)
         except Exception as e:
@@ -1177,7 +1191,7 @@ class DiscordRPCApp:
 
     def select_db_source(self, source):
         """Handle a click on the database source segmented control."""
-        if self.db_source_var.get() != source:
+        if self.db_source_var.get() != source and not self.database_busy():
             self.db_source_var.set(source)
             self.on_db_source_change()
 
@@ -1278,6 +1292,9 @@ class DiscordRPCApp:
             if url == self.preview_urls.get(slot):
                 continue
             self.preview_urls[slot] = url
+            job = self.preview_fetch_jobs.pop(slot, None)
+            if job:
+                self.root.after_cancel(job)  # the link changed before its download started
             local = os.path.join(BADGE_DIR, url[len(BADGE_URL):]) if url.startswith(BADGE_URL) else None
             if Image and local and os.path.isfile(local):
                 if url not in self.image_cache:
@@ -1291,8 +1308,16 @@ class DiscordRPCApp:
                 if url in self.image_cache:
                     self.show_preview_image(slot, self.image_cache[url])
                     continue
-                threading.Thread(target=self.fetch_preview_image, args=(slot, url), daemon=True).start()
+                # Wait until typing pauses: otherwise every keystroke starts a download
+                # ("https://u", "https://up"...)
+                self.preview_fetch_jobs[slot] = self.root.after(
+                    PREVIEW_FETCH_DELAY_MS, lambda s=slot, u=url: self.start_preview_fetch(s, u))
             self.show_preview_image(slot, None)
+
+    def start_preview_fetch(self, slot, url):
+        self.preview_fetch_jobs.pop(slot, None)
+        if self.preview_urls.get(slot) == url and url not in self.image_cache:
+            threading.Thread(target=self.fetch_preview_image, args=(slot, url), daemon=True).start()
 
     def fetch_preview_image(self, slot, url):
         """Download and decode an image off the UI thread, then hand it back to Tk."""
@@ -1439,26 +1464,88 @@ class DiscordRPCApp:
         self.resend_last_status()
     
     def reload_database(self):
-        """Reload the game database."""
-        try:
-            if not self.db.reload_database():
-                raise RuntimeError(f"{self.db.last_error}\n\nYour games from the last load are still there.")
-            # Refresh consoles list
-            consoles = self.db.get_consoles()
-            self.console_combo['values'] = consoles
-            if consoles and (self.console_combo.get() not in consoles):
-                self.console_combo.set(consoles[0])
+        """Re-read the current database source (in the background: a Google Sheet can take a while)."""
+        db = self.db
+        settings = dict(db_path=db.db_path, use_google_sheets=db.use_google_sheets,
+                        google_sheet_url=db.google_sheet_url, credentials_path=db.credentials_path)
 
-            # Refresh games based on selected console
-            current_console = self.console_combo.get() if consoles else None
-            titles = self.db.get_all_game_titles_by_console(current_console) if current_console else []
-            self.set_game_titles(titles)
-            self.reload_game_matcher()
-            self.log_message(f"Database reloaded. {sum(len(self.db.get_all_game_titles_by_console(c)) for c in consoles)} games across {len(consoles)} consoles.")
+        def done(new_db, error):
+            if error:
+                self.log_message(f"ERROR: Failed to reload database - {error}")
+                messagebox.showerror("Error", f"Failed to reload database:\n{error}\n\n"
+                                              "Your games from the last load are still there.")
+                return
+            self.db = new_db
+            consoles = self.show_database()
+            self.log_message(f"Database reloaded. {len(new_db.games_data)} games across {len(consoles)} consoles.")
             messagebox.showinfo("Success", "Database reloaded successfully!")
-        except Exception as e:
-            self.log_message(f"ERROR: Failed to reload database - {e}")
-            messagebox.showerror("Error", f"Failed to reload database:\n{e}")
+        self.load_database_async(lambda: GameDatabase(**settings), done)
+
+    def load_database_async(self, make_db, done):
+        """Build a GameDatabase with make_db() in a background thread, then call
+        done(db, None) or done(None, error) on the Tk thread.
+
+        Returns False (and says why) if a load is already running.
+        """
+        if self.database_busy():
+            return False
+        self.db_loading = True
+        self.game_hint.config(text="Loading your games...")
+
+        def work():
+            try:
+                db = make_db()
+                error = db.last_error
+            except Exception as e:
+                db, error = None, str(e) or type(e).__name__
+            self.post(finish, db, error)
+
+        def finish(db, error):
+            self.db_loading = False
+            self.set_game_titles(self.game_titles)  # puts the game count back in the hint
+            done(None if error else db, error)
+        threading.Thread(target=work, daemon=True).start()
+        return True
+
+    def database_busy(self):
+        """True (with a note in the log) while the database is loading in the background."""
+        if self.db_loading:
+            self.log_message("WARNING: Your games are still loading; try again in a moment")
+        return self.db_loading
+
+    def show_database(self, preferred_console=None):
+        """Fill the console and game lists from self.db; returns the consoles.
+
+        Keeps the selected console if the database has it, else preferred_console,
+        else the first one.
+        """
+        consoles = self.db.get_consoles()
+        self.console_combo['values'] = consoles
+        console = next((c for c in (self.console_combo.get(), preferred_console) if c and c in consoles),
+                       consoles[0] if consoles else '')
+        self.console_combo.set(console)
+        self.set_game_titles(self.db.get_all_game_titles_by_console(console) if console else [])
+        game = self.game_combo.get().strip()
+        # Fresh database row for the reset buttons; the form's text is left alone
+        self.loaded_game = ((self.db.get_game_data(game, console or None) or self.db.get_game_data(game))
+                            if game in self.game_titles else None)
+        self.reload_game_matcher()
+        return consoles
+
+    def load_startup_sheet(self):
+        """Load the Google Sheet from config.ini once the window is up."""
+        settings = dict(use_google_sheets=True, google_sheet_url=self.db.google_sheet_url,
+                        credentials_path=self.db.credentials_path)
+        preferred = ((self.last_status or {}).get('form') or {}).get('console')
+
+        def done(db, error):
+            if error:
+                self.log_message(f"WARNING: Could not load your Google Sheet: {error}")
+                return
+            self.db = db
+            consoles = self.show_database(preferred_console=preferred)
+            self.log_message(f"Loaded {len(db.games_data)} games from Google Sheets across {len(consoles)} consoles")
+        self.load_database_async(lambda: GameDatabase(**settings), done)
 
     def on_console_selected(self, event):
         """Update games list when console changes."""
@@ -1527,6 +1614,8 @@ class DiscordRPCApp:
 
     def load_local_file(self):
         """Load the selected local database file and refresh UI."""
+        if self.database_busy():
+            return
         path = self.local_file_entry.get().strip()
         if not path:
             messagebox.showwarning("No file selected", "Please choose a local database file.")
@@ -1581,39 +1670,29 @@ class DiscordRPCApp:
                 self.show_google_sheets_help()
             return
         
-        try:
+        def done(db, error):
+            if error:
+                self.log_message(f"ERROR: Failed to load Google Sheets - {error}")
+                messagebox.showerror("Error",
+                                     f"Failed to load Google Sheet:\n\n{error}\n\n"
+                                     "Make sure:\n"
+                                     "1. The sheet URL is correct\n"
+                                     "2. The sheet is shared with your service account email\n"
+                                     "3. Your credentials file is valid")
+                return  # the previous games and source stay
+            self.db = db
+            consoles = self.show_database()
+            games_count = len(db.games_data)
+            self.log_message(f"Successfully loaded {games_count} games from Google Sheets across {len(consoles)} consoles")
+            messagebox.showinfo("Success", f"Loaded {games_count} games from Google Sheets!")
+            self.use_google_sheets = True
+            self.google_sheet_url = sheets_url
+            self.save_settings(**{'GoogleSheets.USE_GOOGLE_SHEETS': True, 'GoogleSheets.SHEET_URL': sheets_url})
+
+        # In the background: downloading a sheet can take a while
+        if self.load_database_async(lambda: GameDatabase(use_google_sheets=True, google_sheet_url=sheets_url,
+                                                         credentials_path=creds_path), done):
             self.log_message(f"Loading Google Sheet: {sheets_url[:50]}...")
-            
-            # Update database to use Google Sheets; on failure the previous games stay
-            if self.db.switch_to_google_sheets(sheets_url, creds_path):
-                # Refresh consoles and games from Sheets
-                consoles = self.db.get_consoles()
-                self.console_combo['values'] = consoles
-                if consoles:
-                    self.console_combo.set(consoles[0])
-                    titles = self.db.get_all_game_titles_by_console(consoles[0])
-                else:
-                    titles = []
-                self.set_game_titles(titles)
-                games_count = sum(len(self.db.get_all_game_titles_by_console(c)) for c in consoles)
-                self.log_message(f"Successfully loaded {games_count} games from Google Sheets across {len(consoles)} consoles")
-                messagebox.showinfo("Success", 
-                                  f"Loaded {games_count} games from Google Sheets!")
-                self.use_google_sheets = True
-                self.google_sheet_url = sheets_url
-                self.save_settings(**{'GoogleSheets.USE_GOOGLE_SHEETS': True, 'GoogleSheets.SHEET_URL': sheets_url})
-                self.reload_game_matcher()
-            else:
-                raise RuntimeError(self.db.last_error or "Failed to load Google Sheet")
-                
-        except Exception as e:
-            self.log_message(f"ERROR: Failed to load Google Sheets - {e}")
-            messagebox.showerror("Error", 
-                               f"Failed to load Google Sheet:\n\n{str(e)}\n\n"
-                               "Make sure:\n"
-                               "1. The sheet URL is correct\n"
-                               "2. The sheet is shared with your service account email\n"
-                               "3. Your credentials file is valid")
     
     def show_google_sheets_help(self):
         """Show instructions for setting up Google Sheets API."""
@@ -1740,7 +1819,7 @@ That's it! Click "Load" to import your games from Google Sheets.
     def save_as_game(self):
         """Add the game in the form to the local database file, or update its row there."""
         title = self.game_combo.get().strip()
-        if not title:
+        if not title or self.database_busy():
             return
         if self.db.use_google_sheets:
             messagebox.showinfo("Google Sheets is read-only",
@@ -2391,13 +2470,35 @@ def main():
         os.chdir(os.path.dirname(sys.executable))
     else:
         os.chdir(os.path.dirname(os.path.abspath(__file__)))
+    start_minimized = autostart.MINIMIZED_FLAG in sys.argv[1:]
+
+    # One copy at a time: a second one would log every session twice and fight over the status
+    instance = single_instance.SingleInstance()
+    if not instance.acquire():
+        if start_minimized:
+            return  # started at sign-in while already running: nothing to show
+        if not instance.show_running_copy():
+            root = tk.Tk()
+            root.withdraw()
+            messagebox.showinfo("Already running", "The app is already running. Look for its icon in the "
+                                                   "system tray, or close it in Task Manager first.")
+            root.destroy()
+        return
+
     root = tk.Tk()
     if os.path.exists(APP_ICON):
         root.iconbitmap(default=APP_ICON)
-    app = DiscordRPCApp(root, start_minimized=autostart.MINIMIZED_FLAG in sys.argv[1:])
+    app = DiscordRPCApp(root, start_minimized=start_minimized)
+    try:
+        instance.listen(lambda: app.post(app.show_window))
+    except OSError as e:
+        print(f"Other copies won't be able to bring this window back: {e}")
     theme.apply_dark_title_bar(root)
     root.protocol("WM_DELETE_WINDOW", app.on_closing)
-    root.mainloop()
+    try:
+        root.mainloop()
+    finally:
+        instance.release()
 
 
 if __name__ == "__main__":

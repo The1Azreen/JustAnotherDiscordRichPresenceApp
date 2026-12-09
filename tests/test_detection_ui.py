@@ -66,6 +66,7 @@ class AppTestCase(unittest.TestCase):
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
+        self.prepare()
         try:
             self.root = tk.Tk()
         except tk.TclError as e:
@@ -75,6 +76,17 @@ class AppTestCase(unittest.TestCase):
         self.app.rpc = FakeRPC()
         self.app.set_connected(True)
         self.app.detect_games_var.set(True)
+
+    def prepare(self):
+        """Runs in the temporary folder, with its patches active, just before the app is built."""
+
+    def run_background_work(self, timeout=10):
+        """Wait for work handed back to the Tk thread (e.g. a database load) and run it."""
+        deadline = time.time() + timeout
+        while self.app.ui_queue.empty():
+            self.assertLess(time.time(), deadline, "background work never finished")
+            time.sleep(0.02)
+        self.app.poll_ui_queue()
 
     def tearDown(self):
         try:
@@ -269,6 +281,82 @@ class RecentGamesTests(AppTestCase):
         app.apply_recent_status(("Okami", "PS2"))
         self.assertEqual(app.game_combo.get(), "Okami")
         self.assertEqual(app.rpc.updates, 1)  # nothing sent
+
+
+class PreviewDownloadTests(AppTestCase):
+    def test_typing_a_link_downloads_it_once_typing_pauses(self):
+        app = self.app
+        url = "https://upload.wikimedia.org/wikipedia/en/cover.png"
+        with mock.patch.object(main.threading, "Thread") as thread:
+            for i in range(1, len(url) + 1):
+                app.large_image_entry.delete(0, tk.END)
+                app.large_image_entry.insert(0, url[:i])
+            self.assertEqual(thread.call_count, 0)  # still typing
+            time.sleep(main.PREVIEW_FETCH_DELAY_MS / 1000 + 0.2)
+            self.root.update()
+        fetches = [c.kwargs["args"] for c in thread.call_args_list]
+        self.assertEqual(fetches, [("large", url)])
+
+
+class BackgroundDatabaseTests(AppTestCase):
+    def test_reload_runs_in_the_background(self):
+        app = self.app
+        pd.DataFrame([{"Game Title": "Okami"}, {"Game Title": "Ico"}]).to_excel(
+            "games_database.xlsx", sheet_name="PS2", index=False)
+        with mock.patch.object(main.messagebox, "showinfo"):
+            app.reload_database()
+            self.assertEqual(app.game_titles, ["Okami"])  # the window carries on meanwhile
+            self.assertIn("Loading", app.game_hint.cget("text"))
+            app.reload_database()  # a second click while loading is ignored
+            self.run_background_work()
+        self.assertEqual(app.game_titles, ["Okami", "Ico"])
+        self.assertIn("2 games", app.game_hint.cget("text"))
+        self.assertFalse(app.db_loading)
+
+    def test_failed_reload_keeps_the_games(self):
+        app = self.app
+        with open("games_database.xlsx", "w") as f:
+            f.write("not a spreadsheet")
+        app.reload_database()
+        self.run_background_work()
+        self.assertEqual(app.game_titles, ["Okami"])
+        main.messagebox.showerror.assert_called_once()
+
+
+class StartupSheetTests(AppTestCase):
+    """A Google Sheet from config.ini loads after the window is up."""
+
+    def prepare(self):
+        with open("config.ini", "w", encoding="utf-8") as f:
+            f.write("[GoogleSheets]\nUSE_GOOGLE_SHEETS = True\nSHEET_URL = https://docs.google.com/x\n")
+        pd.DataFrame([{"Game Title": "Okami"}]).to_excel("sheet.xlsx", sheet_name="PS2", index=False)
+        with pd.ExcelWriter("sheet.xlsx") as writer:
+            pd.DataFrame([{"Game Title": "Okami"}]).to_excel(writer, sheet_name="PS2", index=False)
+            pd.DataFrame([{"Game Title": "Zelda", "Details": "Hyrule"}]).to_excel(writer, sheet_name="Wii", index=False)
+        # Last time the status was for a Wii game: that console should be picked once the sheet is in
+        main.app_state.save_last_status({"active": False, "kwargs": {}, "form": {"console": "Wii", "game": "Zelda"}})
+        real = main.GameDatabase
+        self.sheet_loads = 0
+
+        def fake_database(**settings):
+            if settings.get("use_google_sheets") and settings.get("load", True):
+                self.sheet_loads += 1
+                time.sleep(0.2)  # a slow download
+                return real(db_path="sheet.xlsx")  # stands in for the downloaded sheet
+            return real(**settings)
+        patch = mock.patch.object(main, "GameDatabase", side_effect=fake_database)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_window_opens_first_and_the_sheet_follows(self):
+        app = self.app
+        self.assertEqual(list(app.console_combo["values"] or ()), [])  # not loaded yet
+        self.assertIn("Loading", app.game_hint.cget("text"))
+        self.run_background_work()
+        self.assertEqual(self.sheet_loads, 1)
+        self.assertEqual(app.db.get_consoles(), ["PS2", "Wii"])
+        self.assertEqual((app.console_combo.get(), app.game_titles), ("Wii", ["Zelda"]))
+        self.assertEqual(app.loaded_game["Details"], "Hyrule")  # reset buttons know the row
 
 
 class ExportTests(AppTestCase):

@@ -409,6 +409,7 @@ JustAnotherDiscordRichPresenceApp/
 ├── game_detect.py          # Detects running PC games from Discord's list of known games
 ├── tray.py                 # System tray icon
 ├── autostart.py            # Start with Windows (per-user Run key)
+├── single_instance.py      # Keeps to one running copy; opening it again shows the window
 ├── build_exe.bat           # Builds dist\JustAnotherDRP.exe with PyInstaller
 ├── assets/app.ico          # App icon
 ├── assets/badges/          # Console badges used as the Discord small image

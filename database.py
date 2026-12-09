@@ -187,8 +187,8 @@ def _save_csv(path, tmp, console, title, values):
 class GameDatabase:
     """Handles reading and managing game data from local files and Google Sheets."""
     
-    def __init__(self, db_path="games_database.xlsx", use_google_sheets=False, 
-                 google_sheet_url=None, credentials_path=None):
+    def __init__(self, db_path="games_database.xlsx", use_google_sheets=False,
+                 google_sheet_url=None, credentials_path=None, load=True):
         """
         Initialize the game database.
         
@@ -216,7 +216,10 @@ class GameDatabase:
         # Why the last load failed, or None after a successful one
         self.last_error = None
 
-        self.load_database()
+        if load:
+            self.load_database()
+        else:  # empty for now, e.g. while the app loads a Google Sheet in the background
+            self.games_data = pd.DataFrame(columns=GAME_FIELDS + ['Console'])
 
     @staticmethod
     def _cell_text(value):
