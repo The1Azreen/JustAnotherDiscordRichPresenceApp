@@ -224,5 +224,23 @@ class CountdownTests(AppTestCase):
                     self.assertFalse(app.last_status["active"])
 
 
+
+class ExportTests(AppTestCase):
+    def test_export_writes_the_files_and_asks_before_replacing(self):
+        app = self.app
+        out = os.path.join(self.tmp.name, "exports")
+        os.mkdir(out)
+        app.select_stats_period("All time")
+        self.assertIn("in total", app.export_hint.cget("text"))
+        with mock.patch.object(main.filedialog, "askdirectory", return_value=out),                 mock.patch.object(main.messagebox, "askyesno", return_value=False) as ask,                 mock.patch.object(main, "open_folder") as open_folder:
+            app.export_stats()
+            self.assertEqual(sorted(os.listdir(out)), sorted(
+                os.path.basename(p) for p in main.stats.export_paths(out, "All time")))
+            open_folder.assert_not_called()  # answered No to "Open the folder?"
+            ask.reset_mock()
+            app.export_stats()  # same files again: asks to replace, and No leaves them
+            self.assertIn("Replace", ask.call_args[0][0])
+
+
 if __name__ == "__main__":
     unittest.main()

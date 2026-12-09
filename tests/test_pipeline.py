@@ -1,4 +1,5 @@
 """Tests for the session pipeline. Run with: python -m unittest discover tests"""
+import csv
 import os
 import sys
 import tempfile
@@ -102,6 +103,46 @@ class DaylightSavingTest(unittest.TestCase):
             rows = pipeline.split_by_day([{"start": start, "end": end, "game": "Hades", "console": "PC"}])
         self.assertEqual([(r["day"], r["seconds"] / 3600) for r in rows],
                          [("2026-03-28", 2), ("2026-03-29", 23), ("2026-03-30", 1)])
+
+
+class ExportTest(unittest.TestCase):
+    def test_exports_the_period_as_readable_csv(self):
+        oct5, sep30 = 4 * 86400, -21 * 3600  # T0 is 1 Oct 20:00
+        events = [ev(sep30, "start", game="Celeste"), *beats(sep30 + 60, sep30 + 3540, game="Celeste"),
+                  ev(sep30 + 3600, "stop", game="Celeste", reason="clear"),
+                  ev(oct5, "start", game="Ōkami", console="PS2"),
+                  *[ev(t, "heartbeat", game="Ōkami", console="PS2") for t in range(oct5 + 60, oct5 + 5400, 60)],
+                  ev(oct5 + 5400, "stop", game="Ōkami", console="PS2", reason="switch")]
+        with tempfile.TemporaryDirectory() as tmp:
+            db = os.path.join(tmp, "sessions.db")
+            conn = session_log.connect(db)
+            with conn:
+                conn.executemany(
+                    "INSERT INTO events (ts, kind, game, console, reason, run_id) VALUES (?, ?, ?, ?, ?, ?)",
+                    events)
+            conn.close()
+            pipeline.run(db, now=T0 + 30 * 86400)
+            out = os.path.join(tmp, "export")
+            sessions_path, daily_path = stats.export_csv(out, "This month", db, today=date(2026, 10, 13))
+            self.assertEqual(os.path.basename(sessions_path), "playtime-this-month-2026-10-13-sessions.csv")
+            with open(sessions_path, "rb") as f:
+                self.assertEqual(f.read(3), b"\xef\xbb\xbf")  # Excel's UTF-8 marker
+            with open(sessions_path, encoding="utf-8-sig", newline="") as f:
+                sessions = list(csv.DictReader(f))
+            with open(daily_path, encoding="utf-8-sig", newline="") as f:
+                daily = list(csv.DictReader(f))
+        # Celeste was played in September, so only Ōkami is in this month
+        self.assertEqual(len(sessions), 1)
+        self.assertEqual({k: sessions[0][k] for k in ("Start", "Hours", "Game", "Console", "Ended by")},
+                         {"Start": "2026-10-05 20:00:00", "Hours": "1.5", "Game": "Ōkami",
+                          "Console": "PS2", "Ended by": "Switched game"})
+        self.assertEqual([(d["Day"], d["Game"], d["Seconds"]) for d in daily], [("2026-10-05", "Ōkami", "5400")])
+
+    def test_empty_history_still_writes_headers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = stats.export_csv(tmp, "All time", os.path.join(tmp, "sessions.db"))
+            with open(paths[0], encoding="utf-8-sig") as f:
+                self.assertEqual(f.read().strip(), ",".join(stats.SESSION_COLUMNS))
 
 
 class EndToEndTest(unittest.TestCase):

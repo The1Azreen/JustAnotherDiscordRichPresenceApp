@@ -339,6 +339,13 @@ Every time you update your presence, the app starts logging a play session for t
 
 Open the **Stats** tab to see total playtime, session counts, a playtime chart, your top games and your recent sessions, for the last 7 days, the last 30 days, this month or all time.
 
+Click **Export CSV** at the bottom of the Stats tab to save the selected period as two spreadsheet files in a folder you choose:
+
+- `playtime-<period>-<date>-sessions.csv`: one row per session, with local start and end times, hours, game, console and why it ended
+- `playtime-<period>-<date>-daily.csv`: hours per game per day
+
+They open in Excel and Google Sheets with accented game names intact. Only your own copy is written; nothing is uploaded.
+
 **Your history stays private.** It is stored on your machine in your user data folder, not in the project folder, so it can't be committed by accident:
 
 - Windows: `%APPDATA%\JustAnotherDiscordRichPresenceApp\sessions.db`

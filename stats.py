@@ -1,6 +1,8 @@
 """
 Stats queries over the derived tables built by pipeline.py.
 """
+import csv
+import os
 from datetime import date, datetime, timedelta
 
 import session_log
@@ -111,3 +113,84 @@ def _buckets(period, first, last, by_day):
         buckets.append((d.strftime("%b"), by_month.get(f"{year:04}-{month:02}", 0), d.strftime("%b %Y")))
         year, month = (year + 1, 1) if month == 12 else (year, month + 1)
     return buckets[-24:]
+
+
+# ------------------------------------------------------------------- CSV export
+
+EXPORT_SLUGS = {"7 days": "last-7-days", "30 days": "last-30-days",
+                "This month": "this-month", "All time": "all-time"}
+SESSION_COLUMNS = ["Start", "End", "Hours", "Seconds", "Game", "Console", "Ended by", "In progress"]
+DAILY_COLUMNS = ["Day", "Game", "Console", "Hours", "Seconds"]
+# Why a session ended, as written in the sessions table, in words
+END_REASONS = {"switch": "Switched game", "clear": "Status cleared", "disconnect": "Discord disconnected",
+               "exit": "App closed", "idle": "Idle", "gap": "PC asleep or app frozen",
+               "unclean_exit": "App stopped unexpectedly", "open": "", "stop": "Stopped"}
+
+
+def export_paths(out_dir, period, today=None):
+    """The (sessions, daily) CSV files export_csv writes for a period."""
+    stem = f"playtime-{EXPORT_SLUGS.get(period, 'export')}-{(today or date.today()).isoformat()}"
+    return (os.path.join(out_dir, f"{stem}-sessions.csv"),
+            os.path.join(out_dir, f"{stem}-daily.csv"))
+
+
+def export_rows(period, db_path=None, today=None):
+    """(session rows, daily rows) for a period, as dicts with readable columns.
+
+    Uses the same periods as the Stats tab: sessions that started in it, and
+    daily totals of the days in it. Times are local, oldest first.
+    """
+    today = today or date.today()
+    first, last = period_range(period, today)
+    conn = session_log.connect(db_path)
+    try:
+        if conn.execute("SELECT COUNT(*) FROM sqlite_master "
+                        "WHERE name IN ('sessions', 'daily_playtime')").fetchone()[0] != 2:
+            return [], []
+        sessions = conn.execute('SELECT start, "end", seconds, game, console, end_reason, is_open '
+                                'FROM sessions ORDER BY start').fetchall()
+        daily = conn.execute("SELECT day, game, console, seconds FROM daily_playtime "
+                             "WHERE day >= ? AND day <= ? ORDER BY day, game, console",
+                             ((first or date.min).isoformat(), last.isoformat())).fetchall()
+    finally:
+        conn.close()
+
+    def local(ts):
+        return datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S")
+
+    session_rows = []
+    for start, end, seconds, game, console, reason, is_open in sessions:
+        day = datetime.fromtimestamp(start).date()
+        if (first is None or day >= first) and day <= last:
+            session_rows.append({
+                "Start": local(start), "End": local(end), "Hours": round(seconds / 3600, 2),
+                "Seconds": seconds, "Game": game, "Console": console or "",
+                "Ended by": END_REASONS.get(reason, reason or ""), "In progress": "yes" if is_open else "",
+            })
+    daily_rows = [{"Day": day, "Game": game, "Console": console or "",
+                   "Hours": round(seconds / 3600, 2), "Seconds": seconds}
+                  for day, game, console, seconds in daily]
+    return session_rows, daily_rows
+
+
+def export_csv(out_dir, period, db_path=None, today=None):
+    """Write the period's sessions and daily totals as two CSV files; returns their paths.
+
+    Files are UTF-8 with Excel's marker, so game names with accents open
+    correctly in Excel. Existing files with the same names are replaced.
+    """
+    sessions, daily = export_rows(period, db_path, today)
+    paths = export_paths(out_dir, period, today)
+    os.makedirs(out_dir, exist_ok=True)
+    for path, columns, rows in zip(paths, (SESSION_COLUMNS, DAILY_COLUMNS), (sessions, daily)):
+        tmp = path + ".tmp"
+        try:
+            with open(tmp, "w", newline="", encoding="utf-8-sig") as f:
+                writer = csv.DictWriter(f, fieldnames=columns)
+                writer.writeheader()
+                writer.writerows(rows)
+            os.replace(tmp, path)  # PermissionError if the old file is open in Excel
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+    return paths

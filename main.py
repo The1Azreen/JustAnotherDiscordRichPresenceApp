@@ -58,6 +58,18 @@ def countdown_problem(value):
     return None
 
 
+def open_folder(path):
+    """Show a folder in Explorer (or the system's file manager)."""
+    try:
+        if sys.platform == "win32":
+            os.startfile(path)
+        else:
+            import subprocess
+            subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", path])
+    except OSError as e:
+        print(f"Could not open {path}: {e}")
+
+
 def played_on_pc(console):
     """False for a console the app recognises (PS2, Xbox 360, Switch, Saturn...), else True."""
     return theme.brand_for(console) == "default"
@@ -126,6 +138,7 @@ class DiscordRPCApp:
         self.applied = None        # snapshot of the fields last sent to Discord
         self.reset_buttons = []    # (entry, database column, button)
         self.stats_period = "This month"
+        self.export_dir = None         # folder of the last stats export, offered again next time
         self.preview_urls = {}     # slot ("large"/"small") -> URL currently shown
         self.preview_photos = {}   # slot -> PhotoImage, kept alive while displayed
         self.image_cache = {}      # URL -> decoded image, or None if it failed to load
@@ -699,6 +712,13 @@ class DiscordRPCApp:
         self.recent_frame.columnconfigure(0, weight=1)
         form.add(self.recent_frame, pady=(0, 20))
 
+        self.export_button = theme.FlatButton(form.body, text="Export CSV", variant="secondary",
+                                              command=self.export_stats)
+        form.add(self.export_button, sticky="w")
+        self.export_hint = theme.hint_label(form.body, "")
+        form.add(self.export_hint, pady=(6, 20))
+        self.refresh_export_hint()
+
         form.add(theme.divider(form.body), pady=(0, 16))
         idle = (f"PC games pause after {self.idle_minutes} minutes without keyboard, mouse or "
                 f"Xbox-style controller input (console games don't pause)"
@@ -711,7 +731,43 @@ class DiscordRPCApp:
     def select_stats_period(self, period):
         self.stats_period = period
         self.refresh_period_buttons()
+        self.refresh_export_hint()
         self.refresh_stats()
+
+    def refresh_export_hint(self):
+        self.export_hint.config(
+            text=f"Saves your sessions and daily playtime {stats.PERIOD_PHRASES[self.stats_period]} as two "
+                 f"CSV files you can open in Excel or Google Sheets.")
+
+    def export_stats(self):
+        """Save the selected period's sessions and daily totals as CSV files in a folder you pick."""
+        folder = filedialog.askdirectory(title="Choose a folder for the CSV files",
+                                         initialdir=self.export_dir or os.path.expanduser("~/Documents"),
+                                         mustexist=True)
+        if not folder:
+            return
+        self.export_dir = folder
+        paths = stats.export_paths(folder, self.stats_period)
+        existing = [os.path.basename(p) for p in paths if os.path.exists(p)]
+        if existing and not messagebox.askyesno(
+                "Replace files?", "These files are already in that folder:\n\n" + "\n".join(existing) +
+                                  "\n\nReplace them?"):
+            return
+        try:
+            pipeline.run(self.session_logger.db_path, current_run=self.session_logger.run_id)
+            stats.export_csv(folder, self.stats_period, self.session_logger.db_path)
+        except PermissionError:
+            messagebox.showerror("Couldn't export", "A file with the same name is open in another program, "
+                                                    "probably Excel.\n\nClose it there and try again.")
+            return
+        except Exception as e:
+            self.log_message(f"ERROR: Could not export stats: {e}")
+            messagebox.showerror("Couldn't export", f"Could not export your stats:\n\n{e}")
+            return
+        names = ", ".join(os.path.basename(p) for p in paths)
+        self.log_message(f"Exported stats to {folder}: {names}")
+        if messagebox.askyesno("Exported", f"Saved {names} in\n{folder}\n\nOpen the folder?"):
+            open_folder(folder)
 
     def refresh_period_buttons(self):
         for period, button in self.period_buttons.items():
