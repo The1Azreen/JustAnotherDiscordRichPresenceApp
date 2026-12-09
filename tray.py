@@ -17,13 +17,33 @@ def supported():
     return pystray is not None
 
 
+def menu_label(text):
+    """Shorten a menu entry; '&' is doubled, as Windows menus would underline the next letter."""
+    text = text if len(text) <= MENU_LABEL_MAX else text[:MENU_LABEL_MAX - 1].rstrip() + "…"
+    return text.replace("&", "&&")
+
+
+MENU_LABEL_MAX = 40
+
+
 class Tray:
-    def __init__(self, icon_path, post, on_show, on_clear, on_quit):
+    def __init__(self, icon_path, post, on_show, on_clear, on_quit, on_recent=None):
+        """
+        Args:
+            post: runs a function on the Tk thread
+            on_show, on_clear, on_quit: menu actions, run through post
+            on_recent: on_recent(key) applies a recent status, run through post
+        """
         self.icon_path = icon_path
         self.post = post
         self.on_show, self.on_clear, self.on_quit = on_show, on_clear, on_quit
+        self.on_recent = on_recent
         self.icon = None
         self.title = TITLE
+        # (key, label) of recent statuses, newest first. Replaced, never changed in place,
+        # since pystray reads it from its own thread when it builds the menu.
+        self.recent = ()
+        self.current = None  # key of the status Discord shows now, ticked in the menu
 
     def _image(self):
         try:
@@ -31,9 +51,23 @@ class Tray:
         except OSError:
             return Image.new("RGBA", (64, 64), (88, 101, 242, 255))  # plain blurple square
 
+    def _recent_items(self):
+        """Menu items for the recent statuses (built each time the menu is)."""
+        def apply(key):
+            # No arguments: pystray counts default arguments when deciding what to pass
+            return lambda: self.post(self.on_recent, key)
+
+        def is_current(key):
+            return lambda item: self.current == key
+
+        return [pystray.MenuItem(menu_label(label), apply(key), checked=is_current(key), radio=True)
+                for key, label in self.recent]
+
     def _create(self):
         menu = pystray.Menu(
             pystray.MenuItem("Show window", lambda: self.post(self.on_show), default=True),
+            # Hidden while empty: pystray hides a submenu with no items
+            pystray.MenuItem("Recent games", pystray.Menu(self._recent_items)),
             pystray.MenuItem("Clear status", lambda: self.post(self.on_clear)),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Quit", lambda: self.post(self.on_quit)),
@@ -61,6 +95,15 @@ class Tray:
         self.title = title
         if self.icon is not None:
             self.icon.title = self.title
+
+    def set_recent(self, recent, current=None):
+        """Show [(key, label)] under Recent games, ticking the one whose key is current."""
+        recent = tuple(recent)
+        if (recent, current) == (self.recent, self.current):
+            return
+        self.recent, self.current = recent, current
+        if self.icon is not None:
+            self.icon.update_menu()  # Windows builds the menu ahead of time
 
     def notify(self, message):
         """A Windows notification from the tray icon, while the window is hidden in the tray."""

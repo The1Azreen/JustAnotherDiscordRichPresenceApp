@@ -85,9 +85,48 @@ def load_last_status(path=None):
 
 
 def save_last_status(data, path=None):
-    path = path or last_status_path()
+    _save_json(data, path or last_status_path())
+
+
+def _save_json(data, path):
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=1, ensure_ascii=False)
     os.replace(tmp, path)
+
+
+RECENT_LIMIT = 5
+
+
+def recent_statuses_path():
+    return os.path.join(default_data_dir(), "recent_statuses.json")
+
+
+def recent_key(form):
+    """What makes two statuses the same recent game: its title and console."""
+    return (str(form.get('game') or '').strip(), str(form.get('console') or '').strip())
+
+
+def add_recent(recent, form, limit=RECENT_LIMIT):
+    """The recent list with this form (as the app's form_state()) first, without an older copy."""
+    key = recent_key(form)
+    if not key[0]:
+        return list(recent)
+    return ([form] + [f for f in recent if recent_key(f) != key])[:limit]
+
+
+def load_recent_statuses(path=None):
+    """Saved recent forms, newest first; [] if there isn't a readable file."""
+    try:
+        with open(path or recent_statuses_path(), encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return []
+    if not isinstance(data, list):
+        return []
+    return [f for f in data if isinstance(f, dict) and recent_key(f)[0]][:RECENT_LIMIT]
+
+
+def save_recent_statuses(recent, path=None):
+    _save_json(list(recent), path or recent_statuses_path())

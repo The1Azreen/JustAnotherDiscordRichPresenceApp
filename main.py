@@ -138,6 +138,7 @@ class DiscordRPCApp:
         self.applied = None        # snapshot of the fields last sent to Discord
         self.reset_buttons = []    # (entry, database column, button)
         self.stats_period = "This month"
+        self.recent_statuses = app_state.load_recent_statuses()  # forms of recent games, newest first
         self.export_dir = None         # folder of the last stats export, offered again next time
         self.preview_urls = {}     # slot ("large"/"small") -> URL currently shown
         self.preview_photos = {}   # slot -> PhotoImage, kept alive while displayed
@@ -160,7 +161,9 @@ class DiscordRPCApp:
         self.restore_last_status()
 
         self.tray = tray_module.Tray(APP_ICON, self.post, on_show=self.show_window,
-                                     on_clear=lambda: self.clear_presence(quiet=True), on_quit=self.on_closing)
+                                     on_clear=lambda: self.clear_presence(quiet=True), on_quit=self.on_closing,
+                                     on_recent=self.apply_recent_status)
+        self.refresh_tray_recent()
         self.root.bind("<Unmap>", self.on_unmap, add="+")
         self.root.after(200, self.poll_ui_queue)
         if start_minimized:
@@ -1157,6 +1160,7 @@ class DiscordRPCApp:
         """Connect -> Apply status -> No pending changes, like a save button."""
         if hasattr(self, "tray"):
             self.tray.set_title(f"{tray_module.TITLE}\n{self.status_summary()}")
+            self.refresh_tray_recent()
         if not self.connected:
             self.primary_button.config(text="Connect to Discord", variant="success",
                                        state=tk.NORMAL, command=self.connect_discord)
@@ -1920,6 +1924,7 @@ That's it! Click "Load" to import your games from Google Sheets.
         self.last_applied_fields = self.presence_fields()
         if persist:
             self.save_last_status()
+            self.add_recent_status(self.last_status['form'])
 
     def save_last_status(self):
         try:
@@ -1939,6 +1944,8 @@ That's it! Click "Load" to import your games from Google Sheets.
             return
         self.last_status = saved
         self.last_applied_fields = self.presence_fields()
+        if not self.recent_statuses:  # e.g. the first run of a version with Recent games
+            self.recent_statuses = app_state.add_recent([], copy.deepcopy(saved['form']))
         self.update_preview()
         game = saved['form'].get('game') or 'your status'
         self.log_message(f"Restored your last status ({game})" +
@@ -2145,6 +2152,46 @@ That's it! Click "Load" to import your games from Google Sheets.
                 print(f"Background task failed: {e!r}")
         if not self.closing:  # after the window is destroyed, Tk can't schedule anything
             self.root.after(200, self.poll_ui_queue)
+
+    # ------------------------------------------------------------ recent games (tray menu)
+
+    @staticmethod
+    def recent_label(form):
+        game, console = app_state.recent_key(form)
+        return f"{game} · {console}" if console else game
+
+    def add_recent_status(self, form):
+        """Put a status you set at the top of the tray's Recent games, and save the list."""
+        self.recent_statuses = app_state.add_recent(self.recent_statuses, copy.deepcopy(form))
+        try:
+            app_state.save_recent_statuses(self.recent_statuses)
+        except OSError as e:
+            self.log_message(f"WARNING: Could not save your recent games: {e}")
+        self.refresh_tray_recent()
+
+    def refresh_tray_recent(self):
+        """Give the tray the recent games, ticking the one Discord shows now."""
+        status = self.last_status
+        showing = bool(self.connected and self.applied is not None and status and status.get('active')
+                       and isinstance(status.get('form'), dict))
+        self.tray.set_recent([(app_state.recent_key(f), self.recent_label(f)) for f in self.recent_statuses],
+                             current=app_state.recent_key(status['form']) if showing else None)
+
+    def apply_recent_status(self, key):
+        """Chosen from the tray: fill the form with a recent game and set it as your status."""
+        form = next((f for f in self.recent_statuses if app_state.recent_key(f) == key), None)
+        if form is None:
+            return
+        label = self.recent_label(form)
+        self.restore_form(copy.deepcopy(form))
+        if not self.connected:
+            message = f"Not connected to Discord; {label} is ready in the window"
+        elif self.update_presence(quiet=True):
+            message = f"Status set: {label}"
+        else:
+            message = f"Couldn't set {label}; see the Log tab"
+        self.log_message(message)
+        self.tray.notify(message)
 
     def status_summary(self):
         """Short description of what Discord shows, for the tray tooltip."""

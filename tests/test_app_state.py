@@ -90,6 +90,43 @@ class LastStatusTests(unittest.TestCase):
             self.assertIsNone(app_state.load_last_status(path))
 
 
+class RecentStatusTests(unittest.TestCase):
+    def form(self, game, console="PS2", details=""):
+        return {"game": game, "console": console, "details": details}
+
+    def test_newest_first_without_duplicates_and_limited(self):
+        recent = []
+        for game in ("Okami", "Ico", "Okami"):
+            recent = app_state.add_recent(recent, self.form(game))
+        self.assertEqual([f["game"] for f in recent], ["Okami", "Ico"])
+        recent = app_state.add_recent(recent, self.form("Okami", "Wii"))  # same game, other console
+        self.assertEqual(len(recent), 3)
+        for n in range(10):
+            recent = app_state.add_recent(recent, self.form(f"Game {n}"))
+        self.assertEqual(len(recent), app_state.RECENT_LIMIT)
+        self.assertEqual(recent[0]["game"], "Game 9")
+
+    def test_latest_settings_replace_the_older_copy(self):
+        recent = app_state.add_recent([self.form("Okami", details="Painting")], self.form("Okami", details="Boss"))
+        self.assertEqual([f["details"] for f in recent], ["Boss"])
+
+    def test_status_without_a_game_is_not_added(self):
+        self.assertEqual(app_state.add_recent([], self.form("  ")), [])
+
+    def test_round_trip_and_broken_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "recent.json")
+            self.assertEqual(app_state.load_recent_statuses(path), [])
+            app_state.save_recent_statuses([self.form("Ōkami")], path)
+            self.assertEqual(app_state.load_recent_statuses(path), [self.form("Ōkami")])
+            with open(path, "w", encoding="utf-8") as f:
+                f.write('[{"game": "Ico"}, "junk", {"details": "no game"}, 5]')
+            self.assertEqual(app_state.load_recent_statuses(path), [{"game": "Ico"}])
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("{not json")
+            self.assertEqual(app_state.load_recent_statuses(path), [])
+
+
 class FieldCheckTests(unittest.TestCase):
     def test_text_lengths(self):
         self.assertIsNone(discord_rpc.text_problem(""))

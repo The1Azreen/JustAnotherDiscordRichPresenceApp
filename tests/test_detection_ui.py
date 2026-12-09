@@ -225,6 +225,52 @@ class CountdownTests(AppTestCase):
 
 
 
+class RecentGamesTests(AppTestCase):
+    def set_status(self, game, details):
+        app = self.app
+        app.game_combo.set(game)
+        app.on_game_selected(None)
+        app.details_entry.delete(0, tk.END)
+        app.details_entry.insert(0, details)
+        self.assertTrue(app.update_presence())
+
+    def test_applied_statuses_become_recent_games_and_can_be_set_again(self):
+        app = self.app
+        app.rpc = FakeRPC(accept=True)
+        self.set_status("Okami", "Painting")
+        self.set_status("Ico", "Holding hands")
+        self.assertEqual([key for key, _ in app.tray.recent], [("Ico", "PS2"), ("Okami", "PS2")])
+        self.assertEqual(app.tray.current, ("Ico", "PS2"))
+        # Saved for next time
+        self.assertEqual([f["game"] for f in main.app_state.load_recent_statuses()], ["Ico", "Okami"])
+
+        with mock.patch.object(app.tray, "notify") as notify:
+            app.apply_recent_status(("Okami", "PS2"))
+        self.assertEqual((app.rpc.sent[-1]["name"], app.rpc.sent[-1]["details"]), ("Okami", "Painting"))
+        self.assertEqual(app.game_combo.get(), "Okami")
+        self.assertEqual(app.tray.current, ("Okami", "PS2"))
+        self.assertIn("Status set: Okami · PS2", notify.call_args[0][0])
+
+        app.clear_presence(quiet=True)
+        self.assertIsNone(app.tray.current)
+
+    def test_detected_games_are_not_recent_games(self):
+        app = self.app
+        app.rpc = FakeRPC(accept=True)
+        app.on_running_games([HADES])
+        self.assertEqual(app.tray.recent, ())
+
+    def test_choosing_a_recent_game_while_disconnected_fills_the_form(self):
+        app = self.app
+        app.rpc = FakeRPC(accept=True)
+        self.set_status("Okami", "Painting")
+        app.game_combo.set("Something else")
+        app.set_connected(False)
+        app.apply_recent_status(("Okami", "PS2"))
+        self.assertEqual(app.game_combo.get(), "Okami")
+        self.assertEqual(app.rpc.updates, 1)  # nothing sent
+
+
 class ExportTests(AppTestCase):
     def test_export_writes_the_files_and_asks_before_replacing(self):
         app = self.app
