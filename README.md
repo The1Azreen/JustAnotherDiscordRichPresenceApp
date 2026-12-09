@@ -208,6 +208,12 @@ Optional columns (leave them out, or leave cells empty, if you don't need them):
 
 ### Adding New Games
 
+**From the app (local Excel or CSV files):**
+1. Pick the console, type the game's name in the Game box, and fill in the fields (text, images, links, buttons, activity)
+2. Click **Add to database** under the Game box (it reads **Save to database** for a game that's already there, and asks before replacing it)
+
+The game is saved into the console's sheet (a new sheet if the console doesn't have one yet; for a CSV, the single list). Only that game's row changes. Your other sheets, extra columns and the Process column stay as they are. If there's no database file yet, `games_database.xlsx` is created. Before each save, the previous file is copied to `<file>.bak`. Close the file in Excel first, because Excel locks files it has open. Party size, the timer and the countdown aren't saved because the database has no columns for them. Old `.xls` files and Google Sheets can't be saved to.
+
 **For Local Files (Excel):**
 1. Open `games_database.xlsx` in Excel
 2. Select the console tab (e.g., `PS4`)

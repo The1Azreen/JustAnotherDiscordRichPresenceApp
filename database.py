@@ -5,8 +5,10 @@ Now supports multi-sheet databases where each worksheet corresponds to a console
 (e.g., PS3, PS4, PS5). Provides console-aware helpers to list consoles and
 filter games by console.
 """
-import pandas as pd
+import io
 import os
+
+import pandas as pd
 try:
     import gspread
     from google.oauth2.service_account import Credentials
@@ -29,6 +31,157 @@ GAME_FIELDS = [
     'Button 1 Label', 'Button 1 URL', 'Button 2 Label', 'Button 2 URL',
     'Process',                      # PC games: executable(s) to detect, e.g. hades.exe
 ]
+
+DEFAULT_SHEET = 'Games'  # sheet for a saved game when no console is chosen
+SHEET_NAME_BAD_CHARS = '[]:*?/\\'
+
+
+def sheet_name_for(console):
+    """A worksheet name Excel accepts for a console: no []:*?/\\ and at most 31 characters."""
+    name = "".join(c for c in str(console or "") if c not in SHEET_NAME_BAD_CHARS).strip()[:31].strip()
+    return name or DEFAULT_SHEET
+
+
+def save_game_to_file(path, console, title, values):
+    """Add or update one game in an .xlsx or .csv database file, changing nothing else.
+
+    Args:
+        path: the database file; created if it doesn't exist yet
+        console: worksheet to save into (created if missing); ignored for CSV
+        title: the game title, matched as text against existing rows
+        values: {column: text} for the game. Columns the file doesn't have are
+            added only for non-empty values; other columns are left as they are.
+
+    Before changing an existing file, it is copied to <path>.bak.
+    Returns "added" or "updated". Raises PermissionError when the file is open
+    in another program (Excel locks it), ValueError for unsupported files.
+    """
+    title = str(title).strip()
+    if not title:
+        raise ValueError("The game needs a title")
+    values = {k: str(v or "").strip() for k, v in values.items() if k != 'Game Title'}
+    ext = os.path.splitext(path)[1].lower()
+    if ext == '.xlsx':
+        save = _save_xlsx
+    elif ext == '.csv':
+        save = _save_csv
+    elif ext == '.xls':
+        raise ValueError("Saving into old .xls files isn't supported. Open the file in Excel and "
+                         "save it as .xlsx, then load that file.")
+    else:
+        raise ValueError(f"Saving needs an .xlsx or .csv file, not {os.path.basename(path)}")
+
+    if os.path.exists(path):
+        with open(path, 'rb') as src, open(path + '.bak', 'wb') as backup:
+            backup.write(src.read())
+    tmp = path + '.saving' + ext
+    try:
+        result = save(path, tmp, console, title, values)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+    return result
+
+
+def _save_xlsx(path, tmp, console, title, values):
+    from openpyxl import Workbook, load_workbook
+
+    name = sheet_name_for(console)
+    if os.path.exists(path):
+        # From memory: openpyxl keeps a file it loads open, which would block replacing it
+        with open(path, 'rb') as f:
+            wb = load_workbook(io.BytesIO(f.read()))
+        ws = next((s for s in wb.worksheets if s.title.strip() == name), None)
+        if ws is None:
+            ws = wb.create_sheet(name)
+    else:
+        wb = Workbook()
+        ws = wb.active
+        ws.title = name
+
+    headers = {}
+    for cell in ws[1]:
+        header = GameDatabase._cell_text(cell.value)
+        if header and header not in headers:
+            headers[header] = cell.column
+    if not headers:
+        ws.cell(1, 1, 'Game Title')
+        headers['Game Title'] = 1
+
+    def column(header):
+        """The column of a header, adding it at the end of the header row if missing."""
+        if header not in headers:
+            headers[header] = max(headers.values()) + 1
+            ws.cell(1, headers[header], header)
+        return headers[header]
+
+    def row_title(row):
+        return GameDatabase._cell_text(ws.cell(row, title_col).value)
+
+    title_col = column('Game Title')
+    if {'Field', 'Value'} <= set(headers):
+        # Long format: one row per field. Replace this game's rows.
+        rows = [r for r in range(2, ws.max_row + 1) if row_title(r) == title]
+        for r in reversed(rows):
+            ws.delete_rows(r)
+        result = "updated" if rows else "added"
+        next_row = _last_used_row(ws) + 1
+        filled = [(field, value) for field, value in values.items() if value]
+        if not filled:
+            ws.cell(next_row, title_col, title)  # a game with only a title
+        for field, value in filled:
+            ws.cell(next_row, title_col, title)
+            ws.cell(next_row, headers['Field'], field)
+            ws.cell(next_row, headers['Value'], value)
+            next_row += 1
+    else:
+        row = next((r for r in range(2, ws.max_row + 1) if row_title(r) == title), None)
+        result = "updated" if row else "added"
+        if row is None:
+            row = _last_used_row(ws) + 1
+            ws.cell(row, title_col, title)
+        for field, value in values.items():
+            if field in headers or value:
+                ws.cell(row, column(field)).value = value or None  # cell(..., None) wouldn't clear it
+    wb.save(tmp)
+    return result
+
+
+def _last_used_row(ws):
+    """The last row with any value in it (max_row also counts formatted empty rows)."""
+    for row in range(ws.max_row, 0, -1):
+        if any(cell.value not in (None, "") for cell in ws[row]):
+            return row
+    return 0
+
+
+def _save_csv(path, tmp, console, title, values):
+    encoding = 'utf-8'
+    if os.path.exists(path):
+        with open(path, 'rb') as f:
+            if f.read(3) == b'\xef\xbb\xbf':  # Excel's UTF-8 marker: keep it, so Excel reads it right
+                encoding = 'utf-8-sig'
+        df = pd.read_csv(path, dtype=str, keep_default_na=False, encoding='utf-8-sig')
+        df.columns = [str(c).strip() for c in df.columns]
+    else:
+        df = pd.DataFrame(columns=['Game Title'])
+    if 'Game Title' not in df.columns:
+        df['Game Title'] = ""
+    matches = df.index[df['Game Title'].map(GameDatabase._cell_text) == title]
+    result = "updated" if len(matches) else "added"
+    if not len(matches):
+        row = len(df)
+        df.loc[row] = [title if c == 'Game Title' else "" for c in df.columns]
+    else:
+        row = matches[0]
+    for field, value in values.items():
+        if field in df.columns or value:
+            if field not in df.columns:
+                df[field] = ""
+            df.at[row, field] = value
+    df.to_csv(tmp, index=False, encoding=encoding)
+    return result
 
 
 class GameDatabase:
@@ -314,35 +467,20 @@ class GameDatabase:
         """Reload the database from file."""
         return self.load_database()
     
-    def add_game(self, game_data):
+    def save_game(self, title, values, console=None):
+        """Add or update a game in the local database file, then reload it.
+
+        Only local .xlsx and .csv files can be saved to; see save_game_to_file.
+        Returns "added" or "updated". If the file saved but won't load again,
+        last_error says why.
         """
-        Add a new game to the database (in memory only).
-        
-        Args:
-            game_data: Dictionary containing game information
-        """
-        if self.games_data is None:
-            self.games_data = pd.DataFrame([game_data])
-        else:
-            self.games_data = pd.concat([self.games_data, pd.DataFrame([game_data])], 
-                                       ignore_index=True)
-    
-    def save_database(self):
-        """Save the current database to file (local files only)."""
         if self.use_google_sheets:
-            print("Cannot save directly to Google Sheets from this method")
-            return False
-        
-        try:
-            if self.db_path.endswith('.xlsx') or self.db_path.endswith('.xls'):
-                self.games_data.to_excel(self.db_path, index=False)
-            else:
-                self.games_data.to_csv(self.db_path, index=False)
-            return True
-        except Exception as e:
-            print(f"Error saving database: {e}")
-            return False
-    
+            raise ValueError("Google Sheets is read-only in this app. Add the game in your sheet, "
+                             "then click Reload Database.")
+        result = save_game_to_file(self.db_path, console, title, values)
+        self.load_database()
+        return result
+
     def switch_to_google_sheets(self, google_sheet_url, credentials_path=None):
         """
         Switch from local file to Google Sheets.

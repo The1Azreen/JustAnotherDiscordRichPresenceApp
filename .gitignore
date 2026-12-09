@@ -44,6 +44,10 @@ token.pickle
 
 # Google Sheets exports/local databases
 games_database.xlsx
+# Backup and in-progress copies written by "Add to database"
+*.bak
+*.saving.xlsx
+*.saving.csv
 
 # Data files (privacy)
 # Ignore all CSVs in data folder

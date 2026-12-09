@@ -114,6 +114,26 @@ class DetectionTests(unittest.TestCase):
         self.assertEqual((app.console_combo.get(), app.game_titles), ("PS2", ["Okami"]))
         self.assertEqual(app.game_combo.get(), "Okami")
 
+    def test_save_as_game_adds_the_form_to_the_database(self):
+        app = self.app
+        self.assertEqual(app.save_game_button.cget("text"), "Add to database")
+        app.game_combo.set("Ico")
+        app.details_entry.insert(0, "Holding hands")
+        app.activity_var.set("Watching")
+        app.save_as_game()
+        self.assertEqual(app.game_titles, ["Okami", "Ico"])
+        game = app.db.get_game_data("Ico", "PS2")
+        self.assertEqual((game["Details"], game["Activity"]), ("Holding hands", "Watching"))
+        app.refresh_controls()
+        self.assertEqual(app.save_game_button.cget("text"), "Save to database")
+
+        app.details_entry.delete(0, tk.END)
+        app.details_entry.insert(0, "Alone")
+        with mock.patch.object(main.messagebox, "askyesno", return_value=True) as ask:
+            app.save_as_game()
+        ask.assert_called_once()
+        self.assertEqual(app.db.get_game_data("Ico", "PS2")["Details"], "Alone")
+
     def test_quit_from_the_tray_closes_cleanly(self):
         app = self.app
         app.post(app.on_closing)  # what the tray's Quit does

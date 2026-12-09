@@ -16,6 +16,7 @@ import app_state
 import autostart
 import game_detect
 import tray as tray_module
+import database
 from database import GameDatabase
 from discord_rpc import (DiscordRPC, ACTIVITY_TYPES, STATUS_DISPLAY_TYPES, MAX_BUTTON_LABEL, make_buttons,
                          text_problem, link_problem, button_problems)
@@ -472,6 +473,9 @@ class DiscordRPCApp:
         form.add(row)
         self.game_hint = theme.hint_label(form.body, "")
         form.add(self.game_hint, pady=(6, 0))
+        self.save_game_button = theme.FlatButton(form.body, text="Add to database", variant="secondary",
+                                                 padx=10, pady=4, command=self.save_as_game)
+        form.add(self.save_game_button, sticky="w", pady=(10, 0))
         # Initialize games based on selected console
         initial_console = self.console_combo.get()
         try:
@@ -1266,8 +1270,13 @@ class DiscordRPCApp:
         self.refresh_primary_button()
         self.show_field_problems(self.field_problems())
         self.time_button.config(variant="icon_active" if self.show_time_var.get() else "icon")
-        known = self.game_combo.get().strip() in self.game_titles
+        title = self.game_combo.get().strip()
+        known = title in self.game_titles
         self.game_check.config(fg=theme.GREEN if known else theme.BG)
+        save_text = "Save to database" if known else "Add to database"
+        save_state = tk.NORMAL if title else tk.DISABLED
+        if (self.save_game_button.cget("text"), str(self.save_game_button.cget("state"))) != (save_text, save_state):
+            self.save_game_button.config(text=save_text, state=save_state)
         for entry, key, button in self.reset_buttons:
             changed = bool(self.loaded_game) and entry.get() != str(self.loaded_game.get(key, ''))
             button.config(state=tk.NORMAL if changed else tk.DISABLED)
@@ -1652,6 +1661,60 @@ That's it! Click "Load" to import your games from Google Sheets.
 
             self.log_message(f"Loaded: {game_title}")
     
+    def database_values(self):
+        """The form as database columns (everything that has a column; not party, timer or countdown)."""
+        values = {key: entry.get().strip() for entry, key, _ in self.reset_buttons}
+        activity = self.activity_var.get()
+        values['Activity'] = "" if activity == ACTIVITY_CHOICES[0] else activity  # empty means Playing
+        return values
+
+    def save_as_game(self):
+        """Add the game in the form to the local database file, or update its row there."""
+        title = self.game_combo.get().strip()
+        if not title:
+            return
+        if self.db.use_google_sheets:
+            messagebox.showinfo("Google Sheets is read-only",
+                                "This app can only read your Google Sheet. Add the game in the sheet, "
+                                "then click Reload Database in Settings.")
+            return
+        if self.field_problems():
+            self.jump_to_problem()  # don't store what Discord would reject
+            return
+
+        path = self.db.db_path
+        is_csv = path.lower().endswith('.csv')
+        console = 'All' if is_csv else database.sheet_name_for(self.console_combo.get().strip())
+        where = os.path.basename(path) + ("" if is_csv else f" ({console})")
+        if (self.db.get_game_data(title, console) is not None and not messagebox.askyesno(
+                "Replace game?", f"{title} is already in {where}.\n\n"
+                                 "Replace its details with what's in the form?")):
+            return
+        try:
+            result = self.db.save_game(title, self.database_values(), console=console)
+        except PermissionError:
+            messagebox.showerror("Couldn't save", f"{path} is open in another program, probably Excel.\n\n"
+                                                  "Close it there and try again.")
+            return
+        except Exception as e:
+            self.log_message(f"ERROR: Could not save {title}: {e}")
+            messagebox.showerror("Couldn't save", f"Could not save {title}:\n\n{e}")
+            return
+
+        if self.db.last_error:
+            self.log_message(f"WARNING: Saved {title}, but the database didn't load again: {self.db.last_error}")
+        consoles = self.db.get_consoles()
+        self.console_combo['values'] = consoles
+        if console in consoles:
+            self.console_combo.set(console)
+            self.set_game_titles(self.db.get_all_game_titles_by_console(console))
+        self.loaded_game = self.db.get_game_data(title, console)
+        if not self.local_file_entry.get().strip():  # e.g. the first game created the file
+            self.local_file_entry.insert(0, path)
+        self.reload_game_matcher()
+        self.log_message(f"{'Added' if result == 'added' else 'Updated'} {title} in {where}")
+        self.refresh_controls()
+
     def update_presence(self, quiet=False):
         """Send the form to Discord. With quiet (background use), report problems only in the log.
 
