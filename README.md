@@ -17,7 +17,7 @@ A Python application with a graphical user interface (GUI) that allows you to di
 - 💾 **Remembers Everything**: Settings you change in the app are saved to `config.ini`, and your last status is restored (and sent again) the next time you start it
 - 🔁 **Auto-Reconnect**: If Discord quits or restarts, the app reconnects when it's back and sets your status again, keeping the elapsed time
 - 🕹️ **PC Game Detection**: Sets your status when a PC game starts (Discord's list of ~10,000 known games, plus your own) and puts your previous status back when it closes
-- ⏳ **Countdown**: Show "1:29:59 left" instead of elapsed time
+- ⏳ **Countdown**: Show "1:29:59 left" instead of elapsed time, and choose what happens when it reaches 0: keep the status, switch to elapsed time, or clear it (a tray notification tells you when the window is hidden)
 - 🗔 **System Tray and Start with Windows**: Minimize to the tray and start at sign-in, so your status is set without opening the window
 - ✅ **Field Checks**: Text Discord would reject (too short or long, links without http(s), half-filled buttons) is marked in red before you apply
 - 📊 **Playtime Stats**: Sessions are logged automatically; the Stats tab shows playtime trends, top games and recent sessions

@@ -5,6 +5,7 @@ Builds the real (hidden) window with a stand-in Discord connection.
 import os
 import sys
 import tempfile
+import time
 import tkinter as tk
 import unittest
 from unittest import mock
@@ -28,6 +29,8 @@ class FakeRPC:
     def __init__(self, accept=False):
         self.accept = accept
         self.updates = 0
+        self.sent = []  # update_presence arguments, latest last
+        self.clears = 0
         self.last_error = None if accept else "Discord rejected the status"
 
     def is_connected(self):
@@ -35,16 +38,20 @@ class FakeRPC:
 
     def update_presence(self, **kwargs):
         self.updates += 1
+        self.sent.append(kwargs)
         return self.accept
 
     def clear_presence(self):
+        self.clears += 1
         return True
 
     def disconnect(self):
         pass
 
 
-class DetectionTests(unittest.TestCase):
+class AppTestCase(unittest.TestCase):
+    """Builds the real (hidden) window, with a PS2 database and a stand-in Discord."""
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.cwd = os.getcwd()
@@ -76,6 +83,9 @@ class DetectionTests(unittest.TestCase):
             pass  # a test already closed the app
         os.chdir(self.cwd)
         self.tmp.cleanup()
+
+
+class DetectionTests(AppTestCase):
 
     def test_refused_detected_game_leaves_the_form_alone_and_is_not_retried(self):
         app = self.app
@@ -139,6 +149,79 @@ class DetectionTests(unittest.TestCase):
         app.post(app.on_closing)  # what the tray's Quit does
         app.poll_ui_queue()  # raised TclError: it rescheduled itself on the destroyed window
         self.assertTrue(app.closing)
+
+
+
+class CountdownTests(AppTestCase):
+    """What happens when a countdown reaches 0."""
+
+    def apply_countdown(self, action):
+        app = self.app
+        app.rpc = FakeRPC(accept=True)
+        app.game_combo.set("Okami")
+        for entry, text in ((app.details_entry, "Painting"), (app.countdown_entry, "90")):
+            entry.delete(0, tk.END)
+            entry.insert(0, text)
+        app.countdown_action_var.set(action)
+        self.assertTrue(app.update_presence())
+        self.assertIsNotNone(app.rpc.sent[-1]["end_timestamp"])
+        app.end_time = int(time.time()) - 1  # pretend the 90 minutes are up
+
+    def test_keep_leaves_the_status(self):
+        self.apply_countdown(main.COUNTDOWN_KEEP)
+        self.app.check_countdown_finished()
+        self.assertEqual((self.app.rpc.updates, self.app.rpc.clears), (1, 0))
+
+    def test_clear_clears_once(self):
+        app = self.app
+        self.apply_countdown(main.COUNTDOWN_CLEAR)
+        app.check_countdown_finished()
+        app.check_countdown_finished()
+        self.assertEqual(app.rpc.clears, 1)
+        self.assertIsNone(app.applied)
+        self.assertFalse(app.last_status["active"])
+
+    def test_elapsed_resends_with_the_elapsed_timer(self):
+        app = self.app
+        self.apply_countdown(main.COUNTDOWN_ELAPSED)
+        started = app.start_time
+        app.check_countdown_finished()
+        app.check_countdown_finished()
+        self.assertEqual(app.rpc.updates, 2)
+        sent = app.rpc.sent[-1]
+        self.assertEqual((sent["start_timestamp"], sent.get("end_timestamp")), (started, None))
+        self.assertEqual(app.countdown_entry.get(), "")
+        self.assertEqual(app.presence_fields(), app.applied)  # nothing pending
+        self.assertIsNone(app.last_status["countdown"])
+
+    def test_elapsed_sends_the_status_not_unsent_edits(self):
+        app = self.app
+        self.apply_countdown(main.COUNTDOWN_ELAPSED)
+        app.details_entry.delete(0, tk.END)
+        app.details_entry.insert(0, "Not sent yet")
+        app.check_countdown_finished()
+        self.assertEqual(app.rpc.sent[-1]["details"], "Painting")
+        self.assertEqual(app.details_entry.get(), "Not sent yet")
+        self.assertEqual(app.countdown_entry.get(), "")
+        self.assertIsNone(app.applied)  # the edit is still pending
+
+    def test_countdown_that_ended_while_disconnected(self):
+        for action, sends in ((main.COUNTDOWN_CLEAR, False), (main.COUNTDOWN_ELAPSED, True)):
+            with self.subTest(action=action):
+                app = self.app
+                self.apply_countdown(action)
+                app.last_status["end_time"] = app.end_time
+                app.set_connected(False)
+                app.end_time = app.start_time = None  # as after a restart
+                app.rpc = FakeRPC(accept=True)
+                app.set_connected(True)
+                app.resend_last_status()
+                if sends:
+                    self.assertIsNone(app.rpc.sent[-1].get("end_timestamp"))
+                    self.assertIsNotNone(app.rpc.sent[-1]["start_timestamp"])
+                else:
+                    self.assertEqual(app.rpc.updates, 0)
+                    self.assertFalse(app.last_status["active"])
 
 
 if __name__ == "__main__":

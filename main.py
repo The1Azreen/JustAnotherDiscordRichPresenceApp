@@ -65,6 +65,9 @@ def played_on_pc(console):
 
 ACTIVITY_CHOICES = tuple(ACTIVITY_TYPES)        # "Playing", "Listening to", ...
 STATUS_CHOICES = tuple(STATUS_DISPLAY_TYPES)    # "Game name", "State", "Details"
+# What happens when a countdown reaches 0
+COUNTDOWN_KEEP, COUNTDOWN_ELAPSED, COUNTDOWN_CLEAR = "Keep the status", "Show elapsed time", "Clear the status"
+COUNTDOWN_ACTIONS = (COUNTDOWN_KEEP, COUNTDOWN_ELAPSED, COUNTDOWN_CLEAR)
 
 # Console badges from tools/make_badges.py, as linked from the game database. The
 # preview reads these from the bundled assets/badges/ folder instead of downloading them.
@@ -100,6 +103,7 @@ class DiscordRPCApp:
         self.waiting_for_discord = False  # "Waiting for Discord" already logged
         self.end_time = None          # countdown end (Unix seconds) while a countdown is applied
         self.applied_countdown = None  # minutes of the countdown last applied
+        self.finished_end_time = None  # end_time of the countdown whose end was already handled
         self.detect_games = False
         self.minimize_to_tray = False
         self.matcher = None           # game_detect.GameMatcher once Discord's game list is loaded
@@ -546,6 +550,10 @@ class DiscordRPCApp:
             "Optional. Shows time left instead of elapsed time, e.g. 90 for a match or a movie. "
             "It starts when you apply and keeps running when you change other fields.",
             check=countdown_problem)
+        self.countdown_action_var, _ = self.add_choice(
+            form, "When the countdown ends", COUNTDOWN_ACTIONS,
+            "Elapsed time counts from when you applied the status. When the window is in the tray, "
+            "the tray icon tells you the countdown is over.")
 
     def build_preview_card(self, parent):
         """Window mimicking the 'Playing' activity on a Discord profile."""
@@ -1284,6 +1292,7 @@ class DiscordRPCApp:
     def tick(self):
         """Once-a-second refresh of timers."""
         try:
+            self.check_countdown_finished()
             self.update_preview()
             symbol, text = self.timer_text()
             running = self.countdown_running() if symbol == "⏳" else (self.connected and self.start_time)
@@ -1818,7 +1827,7 @@ That's it! Click "Load" to import your games from Google Sheets.
         state.update(console=self.console_combo.get(), game=self.game_combo.get(),
                      activity=self.activity_var.get(), status_display=self.status_display_var.get(),
                      party=[v.get() for v in self.party_vars], show_time=self.show_time_var.get(),
-                     countdown=self.countdown_entry.get())
+                     countdown=self.countdown_entry.get(), countdown_action=self.countdown_action_var.get())
         return state
 
     def set_form_state(self, state):
@@ -1844,6 +1853,8 @@ That's it! Click "Load" to import your games from Google Sheets.
         self.show_time_var.set(bool(state.get('show_time', True)))
         self.countdown_entry.delete(0, tk.END)
         self.countdown_entry.insert(0, state.get('countdown', ''))
+        if state.get('countdown_action') in COUNTDOWN_ACTIONS:
+            self.countdown_action_var.set(state['countdown_action'])
 
     def remember_status(self, kwargs, session, active=True, persist=True):
         """Keep what was sent, to resend after a reconnect and (with persist) restore on the next start."""
@@ -1888,8 +1899,22 @@ That's it! Click "Load" to import your games from Google Sheets.
         elif not self.start_time:
             self.start_time = int(time.time())
         if countdown:
-            # Keep counting down to the same moment; start again if it has passed
             saved_end = self.end_time or status.get('end_time')
+            action = self.countdown_action_var.get()
+            if saved_end and saved_end <= time.time() and action != COUNTDOWN_KEEP:
+                # It ran out while Discord (or the app) was away: do what it would have done then
+                self.finished_end_time = saved_end
+                if action == COUNTDOWN_CLEAR:
+                    status['active'] = False
+                    self.save_last_status()
+                    self.log_message("Your countdown ended while disconnected, so your status wasn't set again")
+                elif self.show_elapsed_after_countdown():
+                    self.log_message("Your countdown ended while disconnected; your status is set again "
+                                     "with elapsed time")
+                elif not self.rpc.is_connected():
+                    self.set_connected(False)
+                return
+            # Keep counting down to the same moment; start again if it has passed
             self.end_time = saved_end if saved_end and saved_end > time.time() else int(time.time() + countdown * 60)
             status['end_time'] = self.end_time
         else:
@@ -1905,6 +1930,61 @@ That's it! Click "Load" to import your games from Google Sheets.
             self.log_message(f"ERROR: Could not set your status again: {self.rpc.last_error}")
         else:
             self.set_connected(False)
+
+    def check_countdown_finished(self):
+        """Once a second: when the applied countdown reaches 0, do what 'When the countdown ends' says."""
+        if (not self.countdown_running() or self.end_time > time.time()
+                or self.end_time == self.finished_end_time):
+            return
+        self.finished_end_time = self.end_time
+        action = self.countdown_action_var.get()
+        if action == COUNTDOWN_CLEAR:
+            self.clear_presence(quiet=True)
+            message = "Countdown finished; status cleared"
+        elif action == COUNTDOWN_ELAPSED:
+            ok = self.show_elapsed_after_countdown()
+            message = "Countdown finished; now showing elapsed time" if ok else "Countdown finished"
+            if not ok and not self.rpc.is_connected():
+                self.session_logger.stop("disconnect")
+                self.set_connected(False)  # the watchdog reconnects and handles it then
+        else:
+            message = "Countdown finished"
+        self.log_message(message)
+        self.tray.notify(message)
+
+    def show_elapsed_after_countdown(self):
+        """Send the last status again with the elapsed timer in place of its countdown.
+
+        Uses the status as it was sent, not unsent edits in the form. Returns True on success.
+        """
+        status = self.last_status
+        if not status or not self.rpc or not self.rpc.is_connected():
+            return False
+        # The form is "applied" afterwards only if it held exactly the sent status before
+        baseline = self.applied if self.applied is not None else self.last_applied_fields
+        unchanged = self.presence_fields() == baseline
+        if not self.start_time:
+            self.start_time = int(time.time())
+        if not self.rpc.update_presence(start_timestamp=self.start_time, **status['kwargs']):
+            if self.rpc.is_connected():
+                self.log_message(f"ERROR: Could not switch to elapsed time: {self.rpc.last_error}")
+            return False
+        self.end_time = None
+        self.applied_countdown = None
+        form = status.get('form') if isinstance(status.get('form'), dict) else {}
+        if self.countdown_entry.get() == form.get('countdown'):  # the countdown is over, unless you typed a new one
+            self.countdown_entry.delete(0, tk.END)
+        status.update(countdown=None, end_time=None, show_time=True)
+        form['countdown'] = ''
+        if unchanged:
+            self.applied = self.last_applied_fields = self.presence_fields()
+        else:
+            self.applied = None  # your unsent edits are still pending
+        self.session_logger.start(*status['session'])
+        if status.get('active'):
+            self.save_last_status()
+        self.refresh_primary_button()
+        return True
 
     def field_problems(self):
         """{entry: message} for every input Discord would reject."""

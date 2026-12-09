@@ -62,6 +62,15 @@ class Tray:
         if self.icon is not None:
             self.icon.title = self.title
 
+    def notify(self, message):
+        """A Windows notification from the tray icon, while the window is hidden in the tray."""
+        if self.icon is None or not self.icon.visible:
+            return
+        try:
+            self.icon.notify(message, TITLE)
+        except Exception as e:  # not every pystray backend supports notifications
+            print(f"Could not show a notification: {e!r}")
+
     def stop(self):
         if self.icon is not None:
             self.icon.stop()
