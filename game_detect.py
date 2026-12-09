@@ -80,6 +80,20 @@ def load_detectable(path=None, refresh=True):
     return games
 
 
+def custom_exe_names(exe):
+    """Executable names to match for one Process entry from the user's database.
+
+    "hades" also matches hades.exe, since Windows process names always have
+    the extension; the name as written is kept too, in case the game's file
+    really has no .exe (or another extension). Quotes, as Windows' "Copy as
+    path" adds them, are removed.
+    """
+    exe = str(exe).strip().strip('"\'').strip().lower().replace("\\", "/")
+    if not exe:
+        return []
+    return [exe] if exe.endswith(".exe") else [exe, exe + ".exe"]
+
+
 class GameMatcher:
     """Finds a known game among running processes."""
 
@@ -94,10 +108,9 @@ class GameMatcher:
         # only against games with the same file name
         self.by_name = {}
         for exe, title, console in custom:
-            exe = str(exe).strip().lower().replace("\\", "/")
-            if exe:
-                game = {"name": title, "console": console or PC_CONSOLE, "custom": True}
-                self._add(exe, game, first=True)
+            game = {"name": title, "console": console or PC_CONSOLE, "custom": True}
+            for name in reversed(custom_exe_names(exe)):  # reversed: each goes first in its list
+                self._add(name, game, first=True)
         for game in detectable:
             game = {**game, "console": PC_CONSOLE, "custom": False}
             for exe in game.get("exes", ()):

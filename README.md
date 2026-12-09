@@ -184,7 +184,7 @@ Optional columns (leave them out, or leave cells empty, if you don't need them):
 | **Large Image Link** / **Small Image Link** | http(s) link opened by clicking that image | https://…/store-page |
 | **Button 1 Label** / **Button 1 URL** | A link button under your status (label up to 32 characters) | Pokédex / https://… |
 | **Button 2 Label** / **Button 2 URL** | A second button | |
-| **Process** | PC games: executable(s) to detect, separated by commas | hades.exe |
+| **Process** | PC games: executable(s) to detect, separated by commas; `.exe` is optional | hades.exe |
 
 2) Long format (alternative): use columns `Game Title | Field | Value` and put each field in its own row. Supported Fields: `Details`, `State`, `Large Image`, `Large Image Text`, `Small Image`, `Small Image Text`, plus the optional columns above. The app will pivot this into wide format automatically.
 
@@ -357,7 +357,7 @@ They open in Excel and Google Sheets with accented game names intact. Only your 
 Turn on **Settings → Detect PC games** and the app checks every 15 seconds for a running PC game. When one starts, it fills in your status (its name and Discord's icon, or your database row if the game has one) and sends it. When the game closes, your previous status comes back, or the status is cleared if there wasn't one. If you set your own status while the game runs, the app leaves it alone.
 
 - Games are recognised by their executable using Discord's public list of detectable games, the one Discord uses for its own "Playing ..." status. The app downloads it once a week to your user data folder (about 1.5 MB after trimming).
-- For games that aren't on that list, add a **Process** column to your database with the executable name, e.g. `MyGame.exe`. These entries win over Discord's list.
+- For games that aren't on that list, add a **Process** column to your database with the executable name, e.g. `MyGame.exe` or just `MyGame`. You can also paste a full path (Explorer's "Copy as path" works, quotes and all) to match only that copy of the game. These entries win over Discord's list.
 - Only PC games can be detected. Console games, including emulated ones, don't show up as their own process.
 - Discord may show the game twice: once from its own detection and once from this app. To avoid that, turn off **Activity Privacy → Share your detected activities with others** in Discord.
 

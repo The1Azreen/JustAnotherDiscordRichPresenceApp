@@ -55,6 +55,26 @@ class MatcherTests(unittest.TestCase):
         games = self.matcher.running_games([("hades.exe", None), ("mygame.exe", None), ("hades.exe", None)])
         self.assertEqual([g["name"] for g in games], ["My Game", "Hades"])
 
+    def test_custom_process_without_exe(self):
+        matcher = game_detect.GameMatcher(custom=[("Celeste", "Celeste", "PC"),
+                                                  ("hades", "Hades (my row)", "PC")])
+        self.assertEqual(matcher.match("Celeste.exe")["name"], "Celeste")
+        self.assertEqual(matcher.match("celeste")["name"], "Celeste")  # a file without an extension
+        self.assertEqual(matcher.match("Hades.exe")["name"], "Hades (my row)")
+
+    def test_custom_exe_names(self):
+        names = game_detect.custom_exe_names
+        self.assertEqual(names("Hades.exe"), ["hades.exe"])
+        self.assertEqual(names("hades"), ["hades", "hades.exe"])
+        self.assertEqual(names("game.bin"), ["game.bin", "game.bin.exe"])
+        self.assertEqual(names('"C:\\Games\\Hades\\Hades"'), ["c:/games/hades/hades", "c:/games/hades/hades.exe"])
+        self.assertEqual(names("  "), [])
+
+    def test_custom_path_without_exe_matches_the_full_path(self):
+        matcher = game_detect.GameMatcher(custom=[('"C:\\Games\\Hades\\Hades"', "Hades", "PC")])
+        self.assertEqual(matcher.match("Hades.exe", r"C:\Games\Hades\Hades.exe")["name"], "Hades")
+        self.assertIsNone(matcher.match("Hades.exe", r"D:\Other\Hades.exe"))
+
     def test_icon_url(self):
         hades = self.matcher.match("hades.exe")
         self.assertEqual(game_detect.icon_url(hades), "https://cdn.discordapp.com/app-icons/1/abc.png?size=512")
