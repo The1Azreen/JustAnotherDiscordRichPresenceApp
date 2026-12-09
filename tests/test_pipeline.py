@@ -3,7 +3,8 @@ import os
 import sys
 import tempfile
 import unittest
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -74,7 +75,56 @@ class SplitByDayTest(unittest.TestCase):
                          [("2026-10-01", 3600), ("2026-10-02", 5400)])
 
 
+# Clocks go forward at 01:00 UTC on 29 March 2026: local time is UTC+1 before, UTC+2 after
+DST_SWITCH = int(datetime(2026, 3, 29, 1, 0, tzinfo=timezone.utc).timestamp())
+EPOCH = datetime(1970, 1, 1)
+
+
+class SpringForward(datetime):
+    """Naive local datetimes in a zone with daylight saving, whatever the test machine's zone."""
+
+    @classmethod
+    def fromtimestamp(cls, ts, tz=None):
+        local = EPOCH + timedelta(seconds=ts + (2 if ts >= DST_SWITCH else 1) * 3600)
+        return cls(*local.timetuple()[:6])
+
+    def timestamp(self):
+        local = (self.replace(tzinfo=None) - EPOCH).total_seconds()
+        return local - (2 if local >= DST_SWITCH + 2 * 3600 else 1) * 3600
+
+
+class DaylightSavingTest(unittest.TestCase):
+    def test_short_day_has_23_hours(self):
+        start = SpringForward(2026, 3, 28, 22, 0).timestamp()
+        end = SpringForward(2026, 3, 30, 1, 0).timestamp()
+        self.assertEqual(end - start, 26 * 3600)  # an hour went missing overnight
+        with mock.patch.object(pipeline, "datetime", SpringForward):
+            rows = pipeline.split_by_day([{"start": start, "end": end, "game": "Hades", "console": "PC"}])
+        self.assertEqual([(r["day"], r["seconds"] / 3600) for r in rows],
+                         [("2026-03-28", 2), ("2026-03-29", 23), ("2026-03-30", 1)])
+
+
 class EndToEndTest(unittest.TestCase):
+    def test_average_session_ignores_time_before_the_period(self):
+        # A 2h session from 30 Sep 23:00 (counts 1h in October) and a 1h session on 5 Oct
+        sep30 = -21 * 3600
+        oct5 = 4 * 86400
+        events = [ev(sep30, "start"), *beats(sep30 + 60, sep30 + 7140), ev(sep30 + 7200, "stop", reason="clear"),
+                  ev(oct5, "start"), *beats(oct5 + 60, oct5 + 3540), ev(oct5 + 3600, "stop", reason="clear")]
+        with tempfile.TemporaryDirectory() as tmp:
+            db = os.path.join(tmp, "sessions.db")
+            conn = session_log.connect(db)
+            with conn:
+                conn.executemany(
+                    "INSERT INTO events (ts, kind, game, console, reason, run_id) VALUES (?, ?, ?, ?, ?, ?)",
+                    events)
+            conn.close()
+            pipeline.run(db, now=T0 + 30 * 86400)
+            summary = stats.summarize("This month", db, today=date(2026, 10, 13))
+        self.assertEqual(summary["total"], 2 * 3600)
+        self.assertEqual(summary["session_count"], 1)
+        self.assertEqual(summary["avg_session"], 3600)
+
     def test_run_and_summarize(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = os.path.join(tmp, "sessions.db")

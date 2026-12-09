@@ -12,27 +12,36 @@ from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
+import pandas as pd  # noqa: E402
+
 import main  # noqa: E402
 
 HADES = {"name": "Hades", "console": "PC", "id": None, "icon": None, "custom": False}
 
 
 class FakeRPC:
-    """Connected, but Discord refuses every status."""
+    """A connected Discord that accepts, or with accept=False refuses, every status."""
     user = None
     name_accepted = None
-    last_error = "Discord rejected the status"
     client_id = "1"
 
-    def __init__(self):
+    def __init__(self, accept=False):
+        self.accept = accept
         self.updates = 0
+        self.last_error = None if accept else "Discord rejected the status"
 
     def is_connected(self):
         return True
 
     def update_presence(self, **kwargs):
         self.updates += 1
-        return False
+        return self.accept
+
+    def clear_presence(self):
+        return True
+
+    def disconnect(self):
+        pass
 
 
 class DetectionTests(unittest.TestCase):
@@ -40,6 +49,8 @@ class DetectionTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.cwd = os.getcwd()
         os.chdir(self.tmp.name)  # no config.ini here: no auto-connect, default settings
+        # The default database file, so the console box has a real console in it
+        pd.DataFrame([{"Game Title": "Okami"}]).to_excel("games_database.xlsx", sheet_name="PS2", index=False)
         patches = [mock.patch.dict(os.environ, {"JADRPA_DATA_DIR": self.tmp.name}),
                    mock.patch.object(main.autostart, "refresh"),  # leave the real Run key alone
                    mock.patch.object(main.messagebox, "showerror"),
@@ -59,7 +70,10 @@ class DetectionTests(unittest.TestCase):
         self.app.detect_games_var.set(True)
 
     def tearDown(self):
-        self.root.destroy()
+        try:
+            self.root.destroy()
+        except tk.TclError:
+            pass  # a test already closed the app
         os.chdir(self.cwd)
         self.tmp.cleanup()
 
@@ -85,6 +99,26 @@ class DetectionTests(unittest.TestCase):
 
         app.on_running_games([HADES])  # started again: one new attempt
         self.assertEqual(app.rpc.updates, 2)
+
+    def test_closed_detected_game_puts_the_console_and_game_list_back(self):
+        app = self.app
+        app.rpc = FakeRPC(accept=True)
+        self.assertEqual((app.console_combo.get(), app.game_titles), ("PS2", ["Okami"]))
+        app.game_combo.set("Okami")
+
+        app.on_running_games([HADES])
+        self.assertEqual((app.console_combo.get(), app.game_combo.get()), ("PC", "Hades"))
+
+        app.on_running_games([])  # no status was set before the game, so it's cleared
+        self.assertIsNone(app.detected)
+        self.assertEqual((app.console_combo.get(), app.game_titles), ("PS2", ["Okami"]))
+        self.assertEqual(app.game_combo.get(), "Okami")
+
+    def test_quit_from_the_tray_closes_cleanly(self):
+        app = self.app
+        app.post(app.on_closing)  # what the tray's Quit does
+        app.poll_ui_queue()  # raised TclError: it rescheduled itself on the destroyed window
+        self.assertTrue(app.closing)
 
 
 if __name__ == "__main__":

@@ -104,10 +104,11 @@ class DiscordRPCApp:
         self.matcher = None           # game_detect.GameMatcher once Discord's game list is loaded
         self.matcher_loading = False
         self.scan_running = False
-        self.detected = None          # {'game', 'prev' status, 'overridden', 'failed'?} while a detected game runs
+        self.detected = None          # {'game', 'prev' status, 'overridden', 'form_before' or 'failed'} while a detected game runs
         self.applying_detected = False
         self.tray_hint_logged = False
         self.ui_queue = queue.Queue()  # work handed to the Tk thread by other threads
+        self.closing = False
         self.last_status = None       # what was last sent to Discord (see remember_status)
         self.last_applied_fields = None  # presence_fields() when last_status was sent
         self.field_checks = {}        # entry -> function returning a problem message or None
@@ -1920,6 +1921,7 @@ That's it! Click "Load" to import your games from Google Sheets.
     
     def on_closing(self):
         """Handle application closing."""
+        self.closing = True  # stops poll_ui_queue, which may be what called this (tray Quit)
         self.session_logger.stop("exit")
         self.tray.stop()
         if self.rpc and self.rpc.is_connected():
@@ -1933,16 +1935,16 @@ That's it! Click "Load" to import your games from Google Sheets.
         self.ui_queue.put((func, args))
 
     def poll_ui_queue(self):
-        try:
-            while True:
+        while not self.closing:
+            try:
                 func, args = self.ui_queue.get_nowait()
-                try:
-                    func(*args)
-                except Exception as e:
-                    print(f"Background task failed: {e!r}")
-        except queue.Empty:
-            pass
-        finally:
+            except queue.Empty:
+                break
+            try:
+                func(*args)
+            except Exception as e:
+                print(f"Background task failed: {e!r}")
+        if not self.closing:  # after the window is destroyed, Tk can't schedule anything
             self.root.after(200, self.poll_ui_queue)
 
     def status_summary(self):
@@ -2079,7 +2081,7 @@ That's it! Click "Load" to import your games from Google Sheets.
         finally:
             self.applying_detected = False
         if ok:
-            self.detected = {'game': game, 'prev': prev, 'overridden': False}
+            self.detected = {'game': game, 'prev': prev, 'overridden': False, 'form_before': form_before}
             self.log_message(f"Detected {title}; status set")
             return
         self.restore_form(form_before)
@@ -2092,9 +2094,10 @@ That's it! Click "Load" to import your games from Google Sheets.
                              "your form is unchanged")
 
     def restore_form(self, state):
-        """set_form_state, also bringing back a console that isn't in the database (e.g. PC)."""
-        if state.get('console') and state['console'] not in self.console_combo['values']:
-            self.console_combo.set(state['console'])
+        """set_form_state, also bringing back a console that isn't in the database (e.g. PC, or none)."""
+        console = state.get('console', '')
+        if console not in tuple(self.console_combo['values'] or ()):
+            self.console_combo.set(console)
             self.set_game_titles([])
         self.set_form_state(state)
 
@@ -2108,8 +2111,10 @@ That's it! Click "Load" to import your games from Google Sheets.
             self.log_message(f"{title} closed; keeping the status you set")
             return
         prev = detected['prev']
-        if prev:
-            self.set_form_state(prev['form'])
+        # The status from before, or else the form as it was when the game started
+        form = prev['form'] if prev else detected.get('form_before')
+        if form:
+            self.restore_form(form)
         self.last_status = prev
         self.last_applied_fields = self.presence_fields() if prev else None
         self.start_time = self.end_time = None

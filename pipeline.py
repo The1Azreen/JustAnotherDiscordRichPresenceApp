@@ -94,13 +94,15 @@ def split_by_day(sessions):
     """Split sessions at local midnight and total seconds per (day, game, console)."""
     totals = {}
     for s in sessions:
-        cursor = datetime.fromtimestamp(s["start"])
-        end = datetime.fromtimestamp(s["end"])
+        # Count in Unix seconds and only use local dates to find midnight: subtracting
+        # local wall-clock times would gain or lose an hour when the clocks change
+        cursor, end = int(s["start"]), int(s["end"])
         while cursor < end:
-            next_midnight = datetime.combine(cursor.date() + timedelta(days=1), datetime.min.time())
-            chunk_end = min(end, next_midnight)
-            key = (cursor.date().isoformat(), s["game"], s["console"] or "")
-            totals[key] = totals.get(key, 0) + int((chunk_end - cursor).total_seconds())
+            day = datetime.fromtimestamp(cursor).date()
+            next_midnight = int(datetime.combine(day + timedelta(days=1), datetime.min.time()).timestamp())
+            chunk_end = min(end, max(next_midnight, cursor + 1))
+            key = (day.isoformat(), s["game"], s["console"] or "")
+            totals[key] = totals.get(key, 0) + chunk_end - cursor
             cursor = chunk_end
     return [{"day": d, "game": g, "console": c, "seconds": sec}
             for (d, g, c), sec in sorted(totals.items())]

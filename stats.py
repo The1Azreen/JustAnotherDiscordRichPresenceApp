@@ -76,7 +76,9 @@ def summarize(period, db_path=None, today=None):
     return {
         "total": total,
         "session_count": len(sessions),
-        "avg_session": total / len(sessions) if sessions else 0,
+        # From the sessions themselves: `total` is clipped to the period, so a session that
+        # started before it would count in the total but not in the session count
+        "avg_session": sum(s[2] for s in sessions) / len(sessions) if sessions else 0,
         "active_days": len(by_day),
         "headline": headline,
         "top_games": top_games,
