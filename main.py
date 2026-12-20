@@ -1657,7 +1657,7 @@ class DiscordRPCApp:
             self.set_game_titles(titles)
             if titles:
                 self.game_combo.set(titles[0])
-            noun = "series" if self.media == MEDIA_ANIME else "games"
+            noun = "titles" if self.media == MEDIA_ANIME else "games"
             self.log_message(f"{'Decade' if self.media == MEDIA_ANIME else 'Console'} selected: "
                              f"{console} ({len(titles)} {noun})")
         except Exception as e:
@@ -1866,7 +1866,7 @@ That's it! Click "Load" to import your games from Google Sheets.
         self.game_combo['values'] = self.game_titles
         count = len(self.game_titles)
         if hasattr(self, "game_hint"):
-            noun = "series" if self.media == MEDIA_ANIME else "game" + ("s" if count != 1 else "")
+            noun = ("title" if self.media == MEDIA_ANIME else "game") + ("s" if count != 1 else "")
             self.game_hint.config(text=f"{count} {noun}. Type to search, or enter any name."
                                   if count
                                   else "Type a game name, or load a database in Settings.")

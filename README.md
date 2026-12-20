@@ -22,10 +22,11 @@ A Python application with a graphical user interface (GUI) that allows you to di
 - ✅ **Field Checks**: Text Discord would reject (too short or long, links without http(s), half-filled buttons) is marked in red before you apply
 - 📊 **Playtime Stats**: Sessions are logged automatically; the Stats tab shows playtime trends, top games and recent sessions
 - 🎨 **Console Themes**: The UI recolours itself for PlayStation, Xbox, Nintendo, Sega, SNK, Bandai or NEC when you switch console
+- 📺 **Anime by Decade**: Anime series, films and OVAs from the 1960s to the 2020s, shown as "Watching", with an anime theme
 
 ## Screenshots
 
-The UI is a retro desktop styled after [the1azreen.neocities.org](https://the1azreen.neocities.org/): bordered windows with title bars, bevelled buttons and a taskbar. Six tabs hold everything: Presence, Images, Buttons, Stats, Settings and Log. The colours follow the console you pick: PlayStation, Xbox, Nintendo, Sega, SNK, Bandai or NEC.
+The UI is a retro desktop styled after [the1azreen.neocities.org](https://the1azreen.neocities.org/): bordered windows with title bars, bevelled buttons and a taskbar. Six tabs hold everything: Presence, Images, Buttons, Stats, Settings and Log. The colours follow the console you pick: PlayStation, Xbox, Nintendo, Sega, SNK, Bandai or NEC. Anime has a theme of its own.
 
 <table>
   <tr>
@@ -38,7 +39,7 @@ The UI is a retro desktop styled after [the1azreen.neocities.org](https://the1az
     <td align="center"><img src="docs/screenshots/snk.png" alt="SNK theme with Metal Slug selected" width="200"><br>SNK</td>
     <td align="center"><img src="docs/screenshots/bandai.png" alt="Bandai theme with Final Fantasy on WonderSwan Color selected" width="200"><br>Bandai</td>
     <td align="center"><img src="docs/screenshots/nec.png" alt="NEC theme with Bonk's Adventure selected" width="200"><br>NEC</td>
-    <td></td>
+    <td align="center"><img src="docs/screenshots/anime.png" alt="Anime theme with Cowboy Bebop from the 1990s selected, showing Watching" width="200"><br>Anime</td>
   </tr>
 </table>
 
@@ -209,7 +210,7 @@ Optional columns (leave them out, or leave cells empty, if you don't need them):
 
 ### Anime by Decade
 
-Sheets named `Anime <decade>` (for example `Anime 1990s`) hold anime TV series instead of games. When the database has any, a **Games / Anime** switch appears above the Console box on the Presence tab. **Anime** lists the decades in that box (labelled Decade), renames the Game box to Title, and switches the UI to the anime colours. The rows use the same columns as games, with `Activity` set to `Watching`, so Discord shows "Watching Cowboy Bebop". Anime sessions never pause for idle, because you don't touch the PC during an episode. Their small image is a decade badge from `assets/badges/anime-<decade>.png`.
+Sheets named `Anime <decade>` (for example `Anime 1990s`) hold anime TV series, films and OVAs instead of games. When the database has any, a **Games / Anime** switch appears above the Console box on the Presence tab. **Anime** lists the decades in that box (labelled Decade), renames the Game box to Title, and switches the UI to the anime colours. The rows use the same columns as games, with `Activity` set to `Watching`, so Discord shows "Watching Cowboy Bebop". Anime sessions never pause for idle, because you don't touch the PC during an episode. Their small image is a decade badge from `assets/badges/anime-<decade>.png`.
 
 ### Adding New Games
 
