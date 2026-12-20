@@ -204,7 +204,12 @@ Optional columns (leave them out, or leave cells empty, if you don't need them):
   | SNK | `Neo Geo` |
   | Bandai | `WonderSwan` |
   | NEC | `TurboGrafx`, `PC Engine`, `SuperGrafx`, `PC-FX` |
+  | Anime | starting with `Anime` |
 - To use Google Sheets instead: create a spreadsheet with the same tab names and import each sheet of `games_database.xlsx` into its tab (File > Import in Google Sheets).
+
+### Anime by Decade
+
+Sheets named `Anime <decade>` (for example `Anime 1990s`) hold anime TV series instead of games. When the database has any, a **Games / Anime** switch appears above the Console box on the Presence tab. **Anime** lists the decades in that box (labelled Decade), renames the Game box to Title, and switches the UI to the anime colours. The rows use the same columns as games, with `Activity` set to `Watching`, so Discord shows "Watching Cowboy Bebop". Anime sessions never pause for idle, because you don't touch the PC during an episode. Their small image is a decade badge from `assets/badges/anime-<decade>.png`.
 
 ### Adding New Games
 

@@ -2,7 +2,7 @@
 Draw assets/badges/*.png: pixel-style console badges for Discord's small image.
 
 Each badge is a brand-coloured circle (PlayStation blue, Xbox green, Nintendo red,
-Sega blue, SNK red, Bandai orange, NEC navy)
+Sega blue, SNK red, Bandai orange, NEC navy; anime decades in magenta)
 with a light ring and the console's short name in the bundled pixel font, so it
 stays readable at the ~20px Discord shows small images at, on a dark profile.
 
@@ -23,6 +23,7 @@ SIZE = 256
 
 SONY, XBOX, NINTENDO = "#0070D1", "#107C10", "#E60012"
 SEGA, SNK, BANDAI, NEC = "#0089CF", "#C8102E", "#E8590C", "#1F2A8C"
+ANIME = "#E4007F"
 BADGES = {  # database sheet name -> (file name, label, colour)
     "PS1": ("ps1", "PS1", SONY), "PS2": ("ps2", "PS2", SONY), "PS3": ("ps3", "PS3", SONY),
     "PS4": ("ps4", "PS4", SONY), "PS5": ("ps5", "PS5", SONY), "PSP": ("psp", "PSP", SONY),
@@ -45,6 +46,8 @@ BADGES = {  # database sheet name -> (file name, label, colour)
     "WonderSwan": ("wonderswan", "WS", BANDAI), "WonderSwan Color": ("wonderswan-color", "WSC", BANDAI),
     "TurboGrafx-16": ("turbografx-16", "TG16", NEC), "TurboGrafx-CD": ("turbografx-cd", "TGCD", NEC),
     "SuperGrafx": ("supergrafx", "SGX", NEC), "PC-FX": ("pc-fx", "PCFX", NEC),
+    # Anime sheets, one per decade: "Anime 1990s" -> anime-1990s.png labelled 90s
+    **{f"Anime {d}s": (f"anime-{d}s", f"{d % 100:02d}s", ANIME) for d in range(1960, 2030, 10)},
 }
 
 

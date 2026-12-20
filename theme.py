@@ -3,7 +3,8 @@ Retro desktop theme modelled on the1azreen.neocities.org, plus custom tkinter wi
 
 Panels are "windows" with a neon border, a title bar and a bordered content
 area; the footer is a taskbar. The colours follow the selected console's brand
-(PlayStation, Xbox, Nintendo, Sega, SNK, Bandai, NEC) and switch live via set_palette().
+(PlayStation, Xbox, Nintendo, Sega, SNK, Bandai, NEC), or the anime palette for
+an "Anime <decade>" sheet, and switch live via set_palette().
 """
 import os
 import tkinter as tk
@@ -89,6 +90,11 @@ BRANDS = {
                 content="#0C1030", input="#060820", border="#9FB4FF", text="#E0E6FF",
                 strong="#F7F8FF", muted="#8C95C4", accent="#F15A22", accent_fg="#FFF7F2",
                 taskbar="#1F2A8C", taskbar_fg="#F7F8FF"),
+    # Anime sheets: midnight violet with sakura-pink borders and cel-cyan highlights
+    "anime": dict(name="Anime", desktop="#12061A", window="#2E0F3D", outer="#4A1A5E",
+                  content="#1A0A24", input="#10051A", border="#FF8AC8", text="#F8E4F2",
+                  strong="#FFF4FB", muted="#B990B0", accent="#4FE3E8", accent_fg="#140A1F",
+                  taskbar="#E4007F", taskbar_fg="#FFF4FB"),
 }
 
 # Words in a console sheet name that pick a brand, checked in this order
@@ -102,9 +108,16 @@ BRAND_KEYWORDS = (
 NINTENDO_WORDS = ("nes", "snes", "n64", "ds", "3ds", "wii", "switch", "gamecube")
 
 
+def is_anime(sheet):
+    """True for an anime sheet ("Anime 1990s"...): shows you watch rather than games you play."""
+    return (sheet or "").strip().lower().startswith("anime")
+
+
 def brand_for(console):
     """Map a console sheet name (PS2, Xbox 360, Wii U, Saturn...) to a BRANDS key."""
     name = (console or "").strip().lower()
+    if is_anime(name):
+        return "anime"
     if name.startswith("ps") or "playstation" in name:
         return "sony"
     if "xbox" in name:
