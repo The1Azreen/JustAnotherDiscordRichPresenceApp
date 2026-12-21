@@ -5,7 +5,7 @@ import csv
 import os
 from datetime import date, datetime, timedelta
 
-import session_log
+from . import session_log
 
 PERIODS = ("7 days", "30 days", "This month", "All time")
 PERIOD_PHRASES = {

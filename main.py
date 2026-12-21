@@ -12,20 +12,12 @@ import os
 import sys
 import threading
 import urllib.request
-import app_state
-import autostart
-import emulator_detect
-import game_detect
-import tray as tray_module
-import database
-from database import GameDatabase
-from discord_rpc import (DiscordRPC, ACTIVITY_TYPES, STATUS_DISPLAY_TYPES, MAX_BUTTON_LABEL, make_buttons,
+from app import app_state, autostart, database, emulator_detect, game_detect, pipeline, single_instance, stats, theme
+from app import tray as tray_module
+from app.database import GameDatabase
+from app.discord_rpc import (DiscordRPC, ACTIVITY_TYPES, STATUS_DISPLAY_TYPES, MAX_BUTTON_LABEL, make_buttons,
                          text_problem, link_problem, button_problems)
-from session_log import SessionLogger, HEARTBEAT_SECONDS
-import pipeline
-import single_instance
-import stats
-import theme
+from app.session_log import SessionLogger, HEARTBEAT_SECONDS
 import time
 from datetime import datetime
 

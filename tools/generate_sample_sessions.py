@@ -14,7 +14,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import session_log  # noqa: E402
+from app import session_log  # noqa: E402
 
 GAMES = [("Persona 5 Royal", "PS5", 5), ("Hades", "PC", 3), ("Elden Ring", "PS5", 3),
          ("Stardew Valley", "Switch", 2), ("Celeste", "PC", 1)]

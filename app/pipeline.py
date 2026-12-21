@@ -18,7 +18,7 @@ import os
 import time
 from datetime import datetime, timedelta
 
-import session_log
+from . import session_log
 
 # A liveness gap longer than this (sleep, hang, killed process) ends the session
 # at the last sign of life instead of counting the gap as playtime.

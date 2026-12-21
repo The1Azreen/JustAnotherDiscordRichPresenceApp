@@ -7,8 +7,8 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import app_state  # noqa: E402
-import discord_rpc  # noqa: E402
+from app import app_state  # noqa: E402
+from app import discord_rpc  # noqa: E402
 
 EXAMPLE = """[Discord]
 # Get your Client ID from https://discord.com/developers/applications

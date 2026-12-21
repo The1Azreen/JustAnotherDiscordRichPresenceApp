@@ -376,7 +376,7 @@ Turn on **Settings → Detect PC games** and the app checks every 15 seconds for
 
 Turn on **Settings → Detect emulator games** (it works with or without PC detection) and every 15 seconds the app reads the window titles of running emulators. Most emulators show the game there, e.g. `Dolphin 2412 | JIT64 | Vulkan | Super Mario Sunshine (GMSE01)` or `RetroArch Snes9x 1.62 || Legend of Zelda, The - A Link to the Past (USA)`. When the title names a game from your database, the app picks that console and game and sends its row, just like choosing it yourself. Closing the game, or the emulator, puts your previous status back.
 
-- Supported: RetroArch (the console comes from the core), PCSX2, DuckStation, PCSX-Redux, ePSXe, RPCS3, shadPS4, PPSSPP, Vita3K, Dolphin, Cemu, Ryujinx, yuzu, suyu, Sudachi, Citron, Eden, Citra, Lime3DS, Azahar, melonDS, DeSmuME, mGBA, VisualBoyAdvance-M, SameBoy, BGB, Gambatte, Snes9x, bsnes, Mesen, FCEUX, Nestopia, Project64, simple64, Rosalie's Mupen GUI, ares, higan, Kega Fusion, BlastEm, Gens, Yabause, Kronos, SSF, Flycast, redream, Demul, nullDC, xemu, Xenia, MagicEngine, Mednafen, Oswan, NeoRAGEx, MAME and FinalBurn Neo. The list is in `emulator_detect.py`.
+- Supported: RetroArch (the console comes from the core), PCSX2, DuckStation, PCSX-Redux, ePSXe, RPCS3, shadPS4, PPSSPP, Vita3K, Dolphin, Cemu, Ryujinx, yuzu, suyu, Sudachi, Citron, Eden, Citra, Lime3DS, Azahar, melonDS, DeSmuME, mGBA, VisualBoyAdvance-M, SameBoy, BGB, Gambatte, Snes9x, bsnes, Mesen, FCEUX, Nestopia, Project64, simple64, Rosalie's Mupen GUI, ares, higan, Kega Fusion, BlastEm, Gens, Yabause, Kronos, SSF, Flycast, redream, Demul, nullDC, xemu, Xenia, MagicEngine, Mednafen, Oswan, NeoRAGEx, MAME and FinalBurn Neo. The list is in `app/emulator_detect.py`.
 - Titles are compared without case, accents, punctuation, "The", region tags like `(USA)`, disc IDs, versions and ROM file extensions, so No-Intro file names match too. A ROM extension (`.gbc`, `.sms`, ...) also picks the console when a game is on more than one.
 - Only games in your database are detected, and only on a console that emulator plays. Nothing is set while an emulator sits in its game list.
 - With PC detection also on, an emulator itself is no longer detected as a PC game from Discord's list. A **Process** entry you added for it still is, and wins over the game in its window.
@@ -403,8 +403,8 @@ The pipeline cleans up the raw events:
 You can also run it from the command line:
 
 ```bash
-python pipeline.py                 # rebuild and print a summary
-python pipeline.py --csv export/   # also export sessions and daily totals as CSV
+python -m app.pipeline                 # rebuild and print a summary
+python -m app.pipeline --csv export/   # also export sessions and daily totals as CSV
 ```
 
 To try the dashboard with fake data:
@@ -419,18 +419,20 @@ python main.py
 
 ```
 JustAnotherDiscordRichPresenceApp/
-├── main.py                 # Main GUI application
-├── discord_rpc.py          # Discord Rich Presence handler
-├── database.py             # Game database reader (local & Google Sheets)
-├── session_log.py          # Logs play sessions to SQLite in your user data folder
-├── pipeline.py             # Turns raw session events into sessions and daily totals
-├── stats.py                # Stats queries for the Stats tab
-├── theme.py                # Retro window theme, brand palettes and custom widgets
-├── app_state.py            # Saves settings to config.ini and remembers the last status
-├── game_detect.py          # Detects running PC games from Discord's list of known games
-├── tray.py                 # System tray icon
-├── autostart.py            # Start with Windows (per-user Run key)
-├── single_instance.py      # Keeps to one running copy; opening it again shows the window
+├── main.py                 # Main GUI application; starts the app
+├── app/                    # The app's modules
+│   ├── discord_rpc.py      # Discord Rich Presence handler
+│   ├── database.py         # Game database reader (local & Google Sheets)
+│   ├── session_log.py      # Logs play sessions to SQLite in your user data folder
+│   ├── pipeline.py         # Turns raw session events into sessions and daily totals
+│   ├── stats.py            # Stats queries for the Stats tab
+│   ├── theme.py            # Retro window theme, brand palettes and custom widgets
+│   ├── app_state.py        # Saves settings to config.ini and remembers the last status
+│   ├── game_detect.py      # Detects running PC games from Discord's list of known games
+│   ├── emulator_detect.py  # Detects console games from emulator window titles
+│   ├── tray.py             # System tray icon
+│   ├── autostart.py        # Start with Windows (per-user Run key)
+│   └── single_instance.py  # Keeps to one running copy; opening it again shows the window
 ├── build_exe.bat           # Builds dist\JustAnotherDRP.exe with PyInstaller
 ├── assets/app.ico          # App icon
 ├── assets/badges/          # Console badges used as the Discord small image
@@ -536,10 +538,10 @@ Test individual modules:
 
 ```bash
 # Test database module
-python database.py
+python -m app.database
 
 # Test Discord RPC module (requires valid Client ID)
-python discord_rpc.py
+python -m app.discord_rpc
 ```
 
 ### Adding Features

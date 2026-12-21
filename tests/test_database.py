@@ -8,7 +8,7 @@ import pandas as pd
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from database import GameDatabase, GAME_FIELDS  # noqa: E402
+from app.database import GameDatabase, GAME_FIELDS  # noqa: E402
 
 
 class DatabaseTests(unittest.TestCase):

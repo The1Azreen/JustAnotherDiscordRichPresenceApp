@@ -9,7 +9,7 @@ sys.path.insert(0, ROOT)
 import pandas as pd  # noqa: E402
 
 import main  # noqa: E402
-import theme  # noqa: E402
+from app import theme  # noqa: E402
 from test_detection_ui import AppTestCase, FakeRPC, HADES  # noqa: E402
 
 

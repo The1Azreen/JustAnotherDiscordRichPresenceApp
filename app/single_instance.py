@@ -12,7 +12,7 @@ import os
 import socket
 import threading
 
-from session_log import default_data_dir
+from .session_log import default_data_dir
 
 try:
     import msvcrt

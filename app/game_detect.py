@@ -11,7 +11,7 @@ import os
 import time
 import urllib.request
 
-from session_log import default_data_dir
+from .session_log import default_data_dir
 
 DETECTABLE_URL = "https://discord.com/api/v9/applications/detectable"
 CACHE_MAX_AGE = 7 * 24 * 3600  # refresh Discord's list weekly

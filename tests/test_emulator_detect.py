@@ -5,8 +5,8 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import emulator_detect  # noqa: E402
-import game_detect  # noqa: E402
+from app import emulator_detect  # noqa: E402
+from app import game_detect  # noqa: E402
 
 TITLES = [
     ("Gran Turismo 4", "PS2"),

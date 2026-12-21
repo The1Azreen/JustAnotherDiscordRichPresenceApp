@@ -6,7 +6,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import session_log  # noqa: E402
+from app import session_log  # noqa: E402
 from main import played_on_pc  # noqa: E402
 
 

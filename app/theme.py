@@ -10,7 +10,7 @@ import os
 import tkinter as tk
 from tkinter import ttk
 
-FONTS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fonts")
+FONTS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "fonts")
 
 
 def load_fonts():

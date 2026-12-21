@@ -9,9 +9,9 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import pipeline  # noqa: E402
-import session_log  # noqa: E402
-import stats  # noqa: E402
+from app import pipeline  # noqa: E402
+from app import session_log  # noqa: E402
+from app import stats  # noqa: E402
 
 T0 = int(datetime(2026, 10, 1, 20, 0).timestamp())  # 8pm local
 

@@ -5,7 +5,7 @@ import json
 import os
 import re
 
-from session_log import default_data_dir
+from .session_log import default_data_dir
 
 CONFIG_PATH = "config.ini"
 CONFIG_TEMPLATE = "config.ini.example"

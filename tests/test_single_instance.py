@@ -10,7 +10,7 @@ from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from single_instance import SingleInstance  # noqa: E402
+from app.single_instance import SingleInstance  # noqa: E402
 
 
 class SingleInstanceTests(unittest.TestCase):
@@ -48,7 +48,7 @@ class SingleInstanceTests(unittest.TestCase):
         self.assertFalse(self.instance().show_running_copy(timeout=0.5))  # no port file
 
     def test_lock_is_freed_when_the_holder_crashes(self):
-        script = ("import os, sys; sys.path.insert(0, sys.argv[1]); from single_instance import SingleInstance; "
+        script = ("import os, sys; sys.path.insert(0, sys.argv[1]); from app.single_instance import SingleInstance; "
                   "lock = SingleInstance(sys.argv[2]); assert lock.acquire(); print('locked', flush=True); "
                   "sys.stdin.readline(); os._exit(1)")
         holder = subprocess.Popen([sys.executable, "-c", script, ROOT, self.tmp.name],

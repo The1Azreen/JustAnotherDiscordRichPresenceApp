@@ -26,7 +26,7 @@ def command():
     pythonw = os.path.join(os.path.dirname(python), "pythonw.exe")  # no console window
     if os.path.exists(pythonw):
         python = pythonw
-    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "main.py")
+    script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "main.py")
     return f'"{python}" "{script}" {MINIMIZED_FLAG}'
 
 
