@@ -27,17 +27,20 @@ MENU_LABEL_MAX = 40
 
 
 class Tray:
-    def __init__(self, icon_path, post, on_show, on_clear, on_quit, on_recent=None):
+    def __init__(self, icon_path, post, on_show, on_clear, on_quit, on_recent=None, on_next_episode=None):
         """
         Args:
             post: runs a function on the Tk thread
             on_show, on_clear, on_quit: menu actions, run through post
             on_recent: on_recent(key) applies a recent status, run through post
+            on_next_episode: moves an anime status on an episode, run through post
         """
         self.icon_path = icon_path
         self.post = post
         self.on_show, self.on_clear, self.on_quit = on_show, on_clear, on_quit
         self.on_recent = on_recent
+        self.on_next_episode = on_next_episode
+        self.next_episode_label = None  # e.g. "Next episode (episode 8 of 26)"; None hides the item
         self.icon = None
         self.title = TITLE
         # (key, label) of recent statuses, newest first. Replaced, never changed in place,
@@ -68,6 +71,9 @@ class Tray:
             pystray.MenuItem("Show window", lambda: self.post(self.on_show), default=True),
             # Hidden while empty: pystray hides a submenu with no items
             pystray.MenuItem("Recent games", pystray.Menu(self._recent_items)),
+            pystray.MenuItem(lambda item: menu_label(self.next_episode_label or "Next episode"),
+                             lambda: self.post(self.on_next_episode),
+                             visible=lambda item: bool(self.next_episode_label and self.on_next_episode)),
             pystray.MenuItem("Clear status", lambda: self.post(self.on_clear)),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Quit", lambda: self.post(self.on_quit)),
@@ -104,6 +110,14 @@ class Tray:
         self.recent, self.current = recent, current
         if self.icon is not None:
             self.icon.update_menu()  # Windows builds the menu ahead of time
+
+    def set_next_episode(self, label):
+        """Show Next episode with this text, or hide it with None."""
+        if label == self.next_episode_label:
+            return
+        self.next_episode_label = label
+        if self.icon is not None:
+            self.icon.update_menu()
 
     def notify(self, message):
         """A Windows notification from the tray icon, while the window is hidden in the tray."""

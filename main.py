@@ -12,7 +12,7 @@ import os
 import sys
 import threading
 import urllib.request
-from app import app_state, autostart, database, emulator_detect, game_detect, hotkeys, pipeline, single_instance, stats, theme
+from app import app_state, autostart, database, emulator_detect, episodes, game_detect, hotkeys, pipeline, single_instance, stats, theme
 from app import tray as tray_module
 from app.database import GameDatabase
 from app.discord_rpc import (DiscordRPC, ACTIVITY_TYPES, STATUS_DISPLAY_TYPES, MAX_BUTTON_LABEL, make_buttons,
@@ -141,6 +141,9 @@ class DiscordRPCApp:
         self.hotkeys = hotkeys.Hotkeys(lambda action: self.post(self.on_hotkey, action))
         self.hotkey_rows = {}         # action -> (input box, entry, problem label)
         self.recent_cycle = None      # (recent keys when Next recent game was first pressed, position)
+        self.episode_progress = episodes.Progress()  # anime: the episode you're on, per title
+        self.episode_loading = False  # filling the episode boxes from saved progress, not from you
+        self.applied_episode = None   # (title, episode) last sent, so a new episode restarts the timer
         self.ui_queue = queue.Queue()  # work handed to the Tk thread by other threads
         self.closing = False
         self.last_status = None       # what was last sent to Discord (see remember_status)
@@ -187,7 +190,8 @@ class DiscordRPCApp:
 
         self.tray = tray_module.Tray(APP_ICON, self.post, on_show=self.show_window,
                                      on_clear=lambda: self.clear_presence(quiet=True), on_quit=self.on_closing,
-                                     on_recent=self.apply_recent_status)
+                                     on_recent=self.apply_recent_status,
+                                     on_next_episode=lambda: self.send_next_episode())
         self.refresh_tray_recent()
         if self.hotkeys_enabled:
             self.register_hotkeys()
@@ -544,6 +548,7 @@ class DiscordRPCApp:
         self.save_game_button = theme.FlatButton(form.body, text="Add to database", variant="secondary",
                                                  padx=10, pady=4, command=self.save_as_game)
         form.add(self.save_game_button, sticky="w", pady=(10, 0))
+        self.build_episode_row(form)
         # Initialize games based on selected console
         initial_console = self.console_combo.get()
         try:
@@ -618,6 +623,129 @@ class DiscordRPCApp:
             form, "When the countdown ends", COUNTDOWN_ACTIONS,
             "Elapsed time counts from when you applied the status. When the window is in the tray, "
             "the tray icon tells you the countdown is over.")
+
+    def build_episode_row(self, form):
+        """Anime only: the episode you're on, of how many, with - and + buttons."""
+        self.episode_row = tk.Frame(form.body, bg=theme.BG)
+        self.episode_row.columnconfigure(0, weight=1)
+        theme.section_label(self.episode_row, "Episode").grid(row=0, column=0, sticky="w", pady=(16, 6))
+        row = tk.Frame(self.episode_row, bg=theme.BG)
+        row.grid(row=1, column=0, sticky="w")
+        self.episode_var, self.episodes_total_var = tk.StringVar(), tk.StringVar()
+        self.icon_button(row, "−", command=lambda: self.step_episode(-1)).grid(row=0, column=0, sticky="ns")
+        box, self.episode_entry = theme.make_entry(row, textvariable=self.episode_var)
+        self.episode_entry.config(width=5, justify="center")
+        box.grid(row=0, column=1, padx=(6, 0))
+        tk.Label(row, text="of", bg=theme.BG, fg=theme.TEXT_MUTED, font=theme.FONT_BODY).grid(
+            row=0, column=2, padx=10)
+        box, self.episodes_total_entry = theme.make_entry(row, textvariable=self.episodes_total_var)
+        self.episodes_total_entry.config(width=5, justify="center")
+        box.grid(row=0, column=3)
+        self.icon_button(row, "+", command=lambda: self.step_episode(1)).grid(
+            row=0, column=4, sticky="ns", padx=(6, 0))
+        theme.hint_label(self.episode_row,
+                         "Shown as the state line, e.g. \"Episode 7 of 26\"; the total is optional. "
+                         "Your place is kept for each title. Next episode in the tray menu (or its "
+                         "hotkey) moves on and sets your status, restarting the timer.").grid(
+            row=2, column=0, sticky="ew", pady=(6, 0))
+        form.add(self.episode_row)
+        for var in (self.episode_var, self.episodes_total_var):
+            var.trace_add("write", self.on_episode_changed)
+        self.update_episode_row()
+
+    def is_anime_form(self):
+        return theme.is_anime(self.console_combo.get())
+
+    def update_episode_row(self):
+        """Show the episode boxes for anime only."""
+        if not hasattr(self, "episode_row"):
+            return  # still building the window
+        if self.is_anime_form():
+            self.episode_row.grid()
+        else:
+            self.episode_row.grid_remove()
+
+    def episode_numbers(self):
+        """(episode, total) from the boxes, each None when empty or not a number."""
+        return episodes.parse_count(self.episode_var.get()), episodes.parse_count(self.episodes_total_var.get())
+
+    def set_episode_boxes(self, episode, total):
+        """Fill the boxes without it counting as your change (nothing is saved)."""
+        self.episode_loading = True
+        try:
+            self.episode_var.set(str(episode) if episode else "")
+            self.episodes_total_var.set(str(total) if total else "")
+        finally:
+            self.episode_loading = False
+        self.write_episode_state()
+
+    def write_episode_state(self):
+        """Put "Episode 7 of 26" in the state line, or take it out when the episode is emptied.
+
+        A state line you wrote yourself stays until you set an episode.
+        """
+        if not self.is_anime_form():
+            return
+        episode, total = self.episode_numbers()
+        text = episodes.format_state(episode, total)
+        current = self.state_entry.get()
+        if text and current != text:
+            self.state_entry.delete(0, tk.END)
+            self.state_entry.insert(0, text)
+        elif not text and episodes.is_auto_state(current):
+            self.state_entry.delete(0, tk.END)
+
+    def on_episode_changed(self, *_):
+        if self.episode_loading:
+            return
+        self.write_episode_state()
+        title = self.game_combo.get().strip()
+        if self.is_anime_form() and title:
+            self.episode_progress.set(self.console_combo.get(), title, *self.episode_numbers())
+
+    def step_episode(self, step):
+        """The - and + buttons: change the episode (your status changes when you apply it)."""
+        episode, total = self.episode_numbers()
+        if step > 0:
+            following = episodes.next_episode(episode, total)
+            if following is None:
+                self.log_message(f"Episode {total} is the last one")
+                return
+        else:
+            following = max(1, (episode or 1) - 1)
+        self.episode_var.set(str(following))
+
+    def load_episode_progress(self):
+        """A title was picked: show where you got to, or its episode count from the database."""
+        if not self.is_anime_form():
+            self.set_episode_boxes(None, None)
+            return
+        saved = self.episode_progress.get(self.console_combo.get(), self.game_combo.get().strip())
+        row_total = episodes.parse_count((self.loaded_game or {}).get('Episodes'))
+        episode, total = saved if saved else (None, None)
+        self.set_episode_boxes(episode, total or row_total)
+
+    def send_next_episode(self):
+        """Tray or hotkey: move to the next episode of the anime in the form and set it as your status."""
+        title = self.game_combo.get().strip()
+        if not self.is_anime_form() or not title:
+            message = "Pick an anime title first"
+        else:
+            episode, total = self.episode_numbers()
+            following = episodes.next_episode(episode, total)
+            if following is None:
+                message = f"That was the last episode of {title}"
+            else:
+                self.episode_var.set(str(following))
+                label = f"{episodes.format_state(following, total)} · {title}"
+                if not self.connected:
+                    message = f"Not connected to Discord; {label} is ready in the window"
+                elif self.update_presence(quiet=True):
+                    message = label
+                else:
+                    message = f"Couldn't set {label}; see the Log tab"
+        self.log_message(message)
+        self.tray.notify(message)
 
     def build_preview_card(self, parent):
         """Window mimicking the 'Playing' activity on a Discord profile."""
@@ -1231,6 +1359,9 @@ class DiscordRPCApp:
         if action == "NEXT_RECENT":
             self.apply_next_recent()
             return
+        if action == "NEXT_EPISODE":
+            self.send_next_episode()
+            return
         if not self.connected:
             message = "Not connected to Discord"
         elif action == "SET_STATUS":
@@ -1760,6 +1891,7 @@ class DiscordRPCApp:
         self.game_label.config(text="TITLE" if anime else "GAME")
         for mode, button in self.media_buttons.items():
             button.config(variant="tab_active" if mode == self.media else "tab")
+        self.update_episode_row()
         return self.all_consoles
 
     def select_console(self, console):
@@ -1774,6 +1906,7 @@ class DiscordRPCApp:
         self.media = MEDIA_GAMES
         self.set_consoles(self.all_consoles)
         self.console_combo.set(console)
+        self.update_episode_row()
 
     def on_media_selected(self, mode):
         """Games / Anime clicked: list that kind of sheet and start on its first title."""
@@ -2078,6 +2211,7 @@ That's it! Click "Load" to import your games from Google Sheets.
             matches = [c for c in ACTIVITY_CHOICES
                        if activity and (c.lower() == activity or c.split()[0].lower() == activity)]
             self.activity_var.set(matches[0] if matches else ACTIVITY_CHOICES[0])
+            self.load_episode_progress()
 
             self.log_message(f"Loaded: {game_title}")
     
@@ -2086,6 +2220,8 @@ That's it! Click "Load" to import your games from Google Sheets.
         values = {key: entry.get().strip() for entry, key, _ in self.reset_buttons}
         activity = self.activity_var.get()
         values['Activity'] = "" if activity == ACTIVITY_CHOICES[0] else activity  # empty means Playing
+        if self.is_anime_form() and self.episode_numbers()[1]:
+            values['Episodes'] = str(self.episode_numbers()[1])
         return values
 
     def save_as_game(self):
@@ -2156,6 +2292,10 @@ That's it! Click "Load" to import your games from Google Sheets.
         game = self.game_combo.get().strip()
         switched = self.applied is not None and self.applied[0] != game
         restart = switched and not self.keep_timer_var.get()
+        # A new episode of the same anime starts its own timer (and countdown)
+        episode = (game, self.episode_numbers()[0]) if self.is_anime_form() and self.episode_numbers()[0] else None
+        if episode and self.applied is not None and not switched and episode != self.applied_episode:
+            restart = True
         countdown = self.countdown_minutes() if self.show_time_var.get() else None
         if not self.show_time_var.get():
             self.start_time = None
@@ -2179,6 +2319,7 @@ That's it! Click "Load" to import your games from Google Sheets.
             self.remember_status(kwargs, session, persist=not self.applying_detected)
             self.applied = self.presence_fields()
             self.applied_countdown = countdown
+            self.applied_episode = episode
             self.session_logger.start(*session)
             self.log_message("Presence updated successfully")
             if game and self.rpc.name_accepted is False:
@@ -2237,7 +2378,8 @@ That's it! Click "Load" to import your games from Google Sheets.
         state.update(console=self.console_combo.get(), game=self.game_combo.get(),
                      activity=self.activity_var.get(), status_display=self.status_display_var.get(),
                      party=[v.get() for v in self.party_vars], show_time=self.show_time_var.get(),
-                     countdown=self.countdown_entry.get(), countdown_action=self.countdown_action_var.get())
+                     countdown=self.countdown_entry.get(), countdown_action=self.countdown_action_var.get(),
+                     episode=self.episode_var.get(), episodes_total=self.episodes_total_var.get())
         return state
 
     def set_form_state(self, state):
@@ -2265,6 +2407,11 @@ That's it! Click "Load" to import your games from Google Sheets.
         self.countdown_entry.insert(0, state.get('countdown', ''))
         if state.get('countdown_action') in COUNTDOWN_ACTIONS:
             self.countdown_action_var.set(state['countdown_action'])
+        # Where you got to wins over the episode saved with an older status (e.g. a recent game)
+        saved = (self.episode_progress.get(self.console_combo.get(), game.strip())
+                 if self.is_anime_form() else None)
+        self.set_episode_boxes(*(saved or (episodes.parse_count(state.get('episode')),
+                                           episodes.parse_count(state.get('episodes_total')))))
 
     def remember_status(self, kwargs, session, active=True, persist=True):
         """Keep what was sent, to resend after a reconnect and (with persist) restore on the next start."""
@@ -2527,6 +2674,13 @@ That's it! Click "Load" to import your games from Google Sheets.
                        and isinstance(status.get('form'), dict))
         self.tray.set_recent([(app_state.recent_key(f), self.recent_label(f)) for f in self.recent_statuses],
                              current=app_state.recent_key(status['form']) if showing else None)
+        # Next episode, while an anime with an episode is your status
+        form = status['form'] if showing else {}
+        episode = episodes.parse_count(form.get('episode'))
+        total = episodes.parse_count(form.get('episodes_total'))
+        following = episodes.next_episode(episode, total) if episode and theme.is_anime(form.get('console')) else None
+        self.tray.set_next_episode(f"Next episode ({episodes.format_state(following, total).lower()})"
+                                   if following else None)
 
     def apply_recent_status(self, key):
         """Chosen from the tray: fill the form with a recent game and set it as your status."""

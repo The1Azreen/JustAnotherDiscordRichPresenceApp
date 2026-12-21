@@ -40,6 +40,7 @@ ACTIONS = [
     ("SET_STATUS", "Set status", "Ctrl+Alt+F8"),
     ("CLEAR_STATUS", "Clear status", "Ctrl+Alt+F9"),
     ("NEXT_RECENT", "Next recent game", "Ctrl+Alt+F10"),
+    ("NEXT_EPISODE", "Next episode (anime)", "Ctrl+Alt+F11"),
 ]
 DEFAULTS = {action: keys for action, _, keys in ACTIONS}
 

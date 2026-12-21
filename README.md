@@ -25,6 +25,7 @@ A Python application with a graphical user interface (GUI) that allows you to di
 - 📊 **Playtime Stats**: Sessions are logged automatically; the Stats tab shows playtime trends, top games and recent sessions
 - 🎨 **Console Themes**: The UI recolours itself for PlayStation, Xbox, Nintendo, Sega, SNK, Bandai or NEC when you switch console
 - 📺 **Anime by Decade**: Anime series, films and OVAs from the 1960s to the 2020s, shown as "Watching", with an anime theme
+- 🔢 **Episode Tracking**: "Episode 7 of 26" as your anime's state line, your place kept for each title, and Next episode in the tray or on a hotkey, restarting the timer
 
 ## Screenshots
 
@@ -188,6 +189,7 @@ Optional columns (leave them out, or leave cells empty, if you don't need them):
 | **Button 1 Label** / **Button 1 URL** | A link button under your status (label up to 32 characters) | Pokédex / https://… |
 | **Button 2 Label** / **Button 2 URL** | A second button | |
 | **Process** | PC games: executable(s) to detect, separated by commas; `.exe` is optional | hades.exe |
+| **Episodes** | Anime: how many episodes, the total for episode tracking | 26 |
 
 2) Long format (alternative): use columns `Game Title | Field | Value` and put each field in its own row. Supported Fields: `Details`, `State`, `Large Image`, `Large Image Text`, `Small Image`, `Small Image Text`, plus the optional columns above. The app will pivot this into wide format automatically.
 
@@ -213,6 +215,16 @@ Optional columns (leave them out, or leave cells empty, if you don't need them):
 ### Anime by Decade
 
 Sheets named `Anime <decade>` (for example `Anime 1990s`) hold anime TV series, films and OVAs instead of games. When the database has any, a **Games / Anime** switch appears above the Console box on the Presence tab. **Anime** lists the decades in that box (labelled Decade), renames the Game box to Title, and switches the UI to the anime colours. The rows use the same columns as games, with `Activity` set to `Watching`, so Discord shows "Watching Cowboy Bebop". Anime sessions never pause for idle, because you don't touch the PC during an episode. Their small image is a decade badge from `assets/badges/anime-<decade>.png`.
+
+### Episode Tracking
+
+For an anime title, the Presence tab has an **Episode** row under the Title box: `− [7] of [26] +`.
+
+- The episode becomes the state line, "Episode 7 of 26" (or "Episode 7" without a total), so your profile shows which one you're on. Emptying the episode box takes that line out again. A state line you typed yourself stays until you set an episode.
+- Your place is kept for each title (in `anime_progress.json` in your user data folder), so picking the title again, or choosing it from Recent games, puts you back where you were.
+- The total comes from an **Episodes** column in the anime sheet, if you add one, or you type it. **Save to database** writes a typed total into that column.
+- **−** and **+** change the form; your status changes when you apply it, like any other edit. **Next episode** in the tray menu (shown while an anime with an episode is your status), or its hotkey, moves on one episode and sets your status straight away. It stops after the last episode.
+- A new episode of the same title restarts the elapsed timer, and the countdown if you use one (e.g. 24 minutes an episode). Other edits keep the timer running.
 
 ### Adding New Games
 
@@ -395,6 +407,7 @@ Turn on **Settings → Global hotkeys** to use these while another program, like
 | Set status (sends the form, e.g. your last status after clearing it) | `Ctrl+Alt+F8` |
 | Clear status | `Ctrl+Alt+F9` |
 | Next recent game (goes round your tray's Recent games) | `Ctrl+Alt+F10` |
+| Next episode (anime; see Episode Tracking) | `Ctrl+Alt+F11` |
 
 - To change one, click its box and press the keys. **Backspace** turns it off, **Esc** keeps it as it was.
 - A letter, digit or Space needs two modifiers (e.g. `Ctrl+Shift+P`), and other keys at least Ctrl, Alt or Win, so other programs keep their shortcuts and typing isn't taken over. The defaults are function keys because `Ctrl+Alt+letter` is AltGr+letter, which types a character on many keyboard layouts.
@@ -450,6 +463,7 @@ JustAnotherDiscordRichPresenceApp/
 │   ├── emulator_detect.py  # Detects console games from emulator window titles
 │   ├── tray.py             # System tray icon
 │   ├── hotkeys.py          # Global hotkeys (Windows RegisterHotKey)
+│   ├── episodes.py         # Anime episode tracking and saved progress
 │   ├── autostart.py        # Start with Windows (per-user Run key)
 │   └── single_instance.py  # Keeps to one running copy; opening it again shows the window
 ├── build_exe.bat           # Builds dist\JustAnotherDRP.exe with PyInstaller

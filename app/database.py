@@ -30,6 +30,7 @@ GAME_FIELDS = [
     'Large Image Link', 'Small Image Link',
     'Button 1 Label', 'Button 1 URL', 'Button 2 Label', 'Button 2 URL',
     'Process',                      # PC games: executable(s) to detect, e.g. hades.exe
+    'Episodes',                     # anime: how many episodes, the total for episode tracking
 ]
 
 DEFAULT_SHEET = 'Games'  # sheet for a saved game when no console is chosen
