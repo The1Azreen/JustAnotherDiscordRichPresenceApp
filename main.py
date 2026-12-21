@@ -12,7 +12,7 @@ import os
 import sys
 import threading
 import urllib.request
-from app import app_state, autostart, database, emulator_detect, game_detect, pipeline, single_instance, stats, theme
+from app import app_state, autostart, database, emulator_detect, game_detect, hotkeys, pipeline, single_instance, stats, theme
 from app import tray as tray_module
 from app.database import GameDatabase
 from app.discord_rpc import (DiscordRPC, ACTIVITY_TYPES, STATUS_DISPLAY_TYPES, MAX_BUTTON_LABEL, make_buttons,
@@ -136,6 +136,11 @@ class DiscordRPCApp:
         self.detected = None          # {'game', 'prev' status, 'overridden', 'form_before' or 'failed'} while a detected game runs
         self.applying_detected = False
         self.tray_hint_logged = False
+        self.hotkeys_enabled = False
+        self.hotkey_bindings = dict(hotkeys.DEFAULTS)  # action -> "Ctrl+Alt+F7", or "" for none
+        self.hotkeys = hotkeys.Hotkeys(lambda action: self.post(self.on_hotkey, action))
+        self.hotkey_rows = {}         # action -> (input box, entry, problem label)
+        self.recent_cycle = None      # (recent keys when Next recent game was first pressed, position)
         self.ui_queue = queue.Queue()  # work handed to the Tk thread by other threads
         self.closing = False
         self.last_status = None       # what was last sent to Discord (see remember_status)
@@ -184,6 +189,8 @@ class DiscordRPCApp:
                                      on_clear=lambda: self.clear_presence(quiet=True), on_quit=self.on_closing,
                                      on_recent=self.apply_recent_status)
         self.refresh_tray_recent()
+        if self.hotkeys_enabled:
+            self.register_hotkeys()
         self.root.bind("<Unmap>", self.on_unmap, add="+")
         self.root.after(200, self.poll_ui_queue)
         if start_minimized:
@@ -235,6 +242,9 @@ class DiscordRPCApp:
         self.detect_games = get_bool('Settings', 'DETECT_GAMES', False)
         self.detect_emulators = get_bool('Settings', 'DETECT_EMULATORS', False)
         self.minimize_to_tray = get_bool('Settings', 'MINIMIZE_TO_TRAY', False)
+        self.hotkeys_enabled = get_bool('Hotkeys', 'ENABLED', False)
+        for action in hotkeys.DEFAULTS:
+            self.hotkey_bindings[action] = config.get('Hotkeys', action, fallback=hotkeys.DEFAULTS[action]).strip()
         self.local_db_path = config.get('Settings', 'LOCAL_DATABASE', fallback='').strip() or DEFAULT_LOCAL_DB
         try:
             self.idle_minutes = config.getint('Stats', 'IDLE_MINUTES', fallback=15)
@@ -1029,6 +1039,9 @@ class DiscordRPCApp:
             "the game from your database, on its console. Games not in your database aren't detected.",
             self.set_detect_emulators, pady=(6, 0))
 
+        if hotkeys.supported():
+            self.build_hotkey_settings(form)
+
         form.add(theme.divider(form.body), pady=20)
 
         # Database source segmented control
@@ -1115,6 +1128,145 @@ class DiscordRPCApp:
         form.add(theme.hint_label(form.body, hint), pady=pady)
         var.trace_add("write", lambda *_: on_change(var.get()))
         return var
+
+    def build_hotkey_settings(self, form):
+        """Global hotkeys: an on/off switch and a key box per action."""
+        form.add(theme.divider(form.body), pady=20)
+        self.hotkeys_var = self.add_setting_toggle(
+            form, "Global hotkeys", self.hotkeys_enabled,
+            "Work while another program, like a game, has focus. Click a box and press the keys to "
+            "change one; Backspace turns it off, Esc keeps it as it was.",
+            self.set_hotkeys_enabled, pady=(6, 12))
+        for action, label, _ in hotkeys.ACTIONS:
+            row = tk.Frame(form.body, bg=theme.BG)
+            row.columnconfigure(0, weight=1)
+            tk.Label(row, text=label, bg=theme.BG, fg=theme.TEXT, font=theme.FONT_BODY).grid(
+                row=0, column=0, sticky="w")
+            box, entry = theme.make_entry(row)
+            entry.config(width=16, cursor="hand2")
+            box.grid(row=0, column=1, sticky="e")
+            entry.insert(0, self.hotkey_bindings[action] or "None")
+            problem = theme.hint_label(row, "")
+            problem.config(fg=theme.RED)
+            problem.grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 0))
+            problem.grid_remove()
+            form.add(row, pady=(0, 8))
+            self.hotkey_rows[action] = (box, entry, problem)
+            entry.bind("<KeyPress>", lambda e, a=action: self.record_hotkey(a, e))
+            # Registered hotkeys never reach the window: let go of them while choosing keys
+            entry.bind("<FocusIn>", lambda e: self.hotkeys.stop(), add="+")
+            entry.bind("<FocusOut>", lambda e: self.register_hotkeys(), add="+")
+
+    def set_hotkeys_enabled(self, enabled):
+        self.save_settings(**{'Hotkeys.ENABLED': enabled})
+        self.hotkeys_enabled = enabled
+        self.register_hotkeys()
+        self.log_message("Global hotkeys on" if enabled else "Global hotkeys off")
+
+    def record_hotkey(self, action, event):
+        """A key pressed in a hotkey box: take it as that action's hotkey."""
+        if event.keysym in ("Tab", "ISO_Left_Tab"):
+            return None  # move between fields as usual
+        entry = self.hotkey_rows[action][1]
+        if event.keysym == "Escape":
+            self.show_hotkey(action)
+            self.root.focus_set()
+            return "break"
+        if event.keysym in ("BackSpace", "Delete") and not event.state & (hotkeys.TK_CONTROL | hotkeys.TK_ALT):
+            text = ""
+        else:
+            text = hotkeys.from_tk(event.keysym, event.state)
+            if text is None:
+                return "break"  # only modifiers so far
+            try:
+                text = hotkeys.parse(text)[2]
+            except ValueError as e:
+                self.show_hotkey(action, problem=f"{text}: {e}")
+                return "break"
+            other = next((label for a, label, _ in hotkeys.ACTIONS
+                          if a != action and self.hotkey_bindings[a] == text), None)
+            if other:
+                self.show_hotkey(action, problem=f"{text} is already used for {other.lower()}")
+                return "break"
+        self.hotkey_bindings[action] = text
+        self.save_settings(**{f'Hotkeys.{action}': text})
+        self.show_hotkey(action)
+        entry.icursor(tk.END)
+        return "break"
+
+    def show_hotkey(self, action, problem=None):
+        box, entry, label = self.hotkey_rows[action]
+        entry.delete(0, tk.END)
+        entry.insert(0, self.hotkey_bindings[action] or "None")
+        label.config(text=problem or "")
+        if problem:
+            label.grid()
+        else:
+            label.grid_remove()
+        box.config(highlightbackground=theme.RED if problem else theme.BG_HOVER)
+
+    def register_hotkeys(self):
+        """Take the hotkeys from Windows (again), or let them go when they're off."""
+        if not self.hotkeys_enabled or not hotkeys.supported():
+            self.hotkeys.stop()
+            problems = {}
+        else:
+            problems = self.hotkeys.start(self.hotkey_bindings)
+            for action, problem in problems.items():
+                self.log_message(f"WARNING: Hotkey for {dict((a, l) for a, l, _ in hotkeys.ACTIONS)[action].lower()} "
+                                 f"not set: {problem}")
+        for action in self.hotkey_rows:
+            self.show_hotkey(action, problems.get(action))
+
+    def on_hotkey(self, action):
+        """A global hotkey was pressed (on the Tk thread)."""
+        if action == "SHOW_WINDOW":
+            # Hide it if you're looking at it, else bring it to the front
+            if self.root.state() == "normal" and str(self.root.tk.call("focus")):
+                if not (self.minimize_to_tray_var.get() and self.hide_to_tray()):
+                    self.root.iconify()
+            else:
+                self.show_window()
+            return
+        if action == "NEXT_RECENT":
+            self.apply_next_recent()
+            return
+        if not self.connected:
+            message = "Not connected to Discord"
+        elif action == "SET_STATUS":
+            ok = self.update_presence(quiet=True)
+            message = f"Status set: {self.status_summary()}" if ok else "Couldn't set your status; see the Log tab"
+        elif action == "CLEAR_STATUS":
+            self.clear_presence(quiet=True)
+            message = "Status cleared" if self.applied is None else "Couldn't clear your status; see the Log tab"
+        else:
+            return
+        if message.startswith("Not connected"):
+            self.log_message(message)
+        self.tray.notify(message)
+
+    def apply_next_recent(self):
+        """Set the recent game after the one showing, going round the list.
+
+        Setting a game moves it to the top of the list, so the order is taken
+        from the first press and kept while you keep pressing.
+        """
+        keys = [app_state.recent_key(f) for f in self.recent_statuses]
+        if not keys:
+            self.log_message("No recent games yet")
+            self.tray.notify("No recent games yet")
+            return
+        status = self.last_status
+        showing = (app_state.recent_key(status['form'])
+                   if self.applied is not None and status and isinstance(status.get('form'), dict) else None)
+        cycle = self.recent_cycle
+        if cycle and cycle[0][cycle[1]] == showing and set(cycle[0]) == set(keys):
+            order, position = cycle[0], (cycle[1] + 1) % len(cycle[0])
+        else:  # a new round: start after the game showing now
+            order = keys
+            position = (keys.index(showing) + 1) % len(keys) if showing in keys else 0
+        self.recent_cycle = (order, position)
+        self.apply_recent_status(order[position])
 
     def set_autostart(self, enabled):
         try:
@@ -2328,6 +2480,7 @@ That's it! Click "Load" to import your games from Google Sheets.
         self.closing = True  # stops poll_ui_queue, which may be what called this (tray Quit)
         self.session_logger.stop("exit")
         self.tray.stop()
+        self.hotkeys.stop()
         if self.rpc and self.rpc.is_connected():
             self.rpc.disconnect()
         self.root.destroy()

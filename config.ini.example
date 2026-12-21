@@ -42,3 +42,10 @@ CREDENTIALS_PATH = credentials.json
 # pause. 0 disables idle detection.
 IDLE_MINUTES = 15
 
+[Hotkeys]
+# Keys that work while another program has focus; leave a key empty to turn it off
+ENABLED = False
+SHOW_WINDOW = Ctrl+Alt+F7
+SET_STATUS = Ctrl+Alt+F8
+CLEAR_STATUS = Ctrl+Alt+F9
+NEXT_RECENT = Ctrl+Alt+F10

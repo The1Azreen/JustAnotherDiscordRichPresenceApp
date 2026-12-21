@@ -18,6 +18,7 @@ A Python application with a graphical user interface (GUI) that allows you to di
 - 🔁 **Auto-Reconnect**: If Discord quits or restarts, the app reconnects when it's back and sets your status again, keeping the elapsed time
 - 🕹️ **PC Game Detection**: Sets your status when a PC game starts (Discord's list of ~10,000 known games, plus your own) and puts your previous status back when it closes
 - 👾 **Emulator Detection**: Reads the window title of RetroArch, PCSX2, DuckStation, Dolphin, RPCS3, Cemu, Ryujinx, yuzu, Citra, melonDS, mGBA, PPSSPP and ~40 other emulators, and sets the game from your database on its console
+- ⌨️ **Global Hotkeys**: Show or hide the window, set or clear your status, or switch to the next recent game from inside a game, without alt-tabbing
 - ⏳ **Countdown**: Show "1:29:59 left" instead of elapsed time, and choose what happens when it reaches 0: keep the status, switch to elapsed time, or clear it (a tray notification tells you when the window is hidden)
 - 🗔 **System Tray and Start with Windows**: Minimize to the tray and start at sign-in, so your status is set without opening the window. Right-click the tray icon and pick from **Recent games** (your last 5 statuses, with all their text, images and buttons) to switch status without opening the window
 - ✅ **Field Checks**: Text Discord would reject (too short or long, links without http(s), half-filled buttons) is marked in red before you apply
@@ -384,6 +385,23 @@ Turn on **Settings → Detect emulator games** (it works with or without PC dete
 
 Your last status is kept in the same folder, as `last_status.json`; delete it to start with an empty form. Set the `JADRPA_DATA_DIR` environment variable to use a different folder.
 
+### Global Hotkeys
+
+Turn on **Settings → Global hotkeys** to use these while another program, like a game, has focus:
+
+| Action | Default |
+|---|---|
+| Show or hide the window | `Ctrl+Alt+F7` |
+| Set status (sends the form, e.g. your last status after clearing it) | `Ctrl+Alt+F8` |
+| Clear status | `Ctrl+Alt+F9` |
+| Next recent game (goes round your tray's Recent games) | `Ctrl+Alt+F10` |
+
+- To change one, click its box and press the keys. **Backspace** turns it off, **Esc** keeps it as it was.
+- A letter, digit or Space needs two modifiers (e.g. `Ctrl+Shift+P`), and other keys at least Ctrl, Alt or Win, so other programs keep their shortcuts and typing isn't taken over. The defaults are function keys because `Ctrl+Alt+letter` is AltGr+letter, which types a character on many keyboard layouts.
+- If another program already uses a combination, the box turns red and says so; choose another.
+- While the window is in the tray, a notification confirms what a hotkey did.
+- `Win` combinations can be set in `config.ini` (e.g. `SHOW_WINDOW = Win+Alt+D`); Windows keeps many of them for itself.
+
 ### How the data flows
 
 ```
@@ -431,6 +449,7 @@ JustAnotherDiscordRichPresenceApp/
 │   ├── game_detect.py      # Detects running PC games from Discord's list of known games
 │   ├── emulator_detect.py  # Detects console games from emulator window titles
 │   ├── tray.py             # System tray icon
+│   ├── hotkeys.py          # Global hotkeys (Windows RegisterHotKey)
 │   ├── autostart.py        # Start with Windows (per-user Run key)
 │   └── single_instance.py  # Keeps to one running copy; opening it again shows the window
 ├── build_exe.bat           # Builds dist\JustAnotherDRP.exe with PyInstaller
