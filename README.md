@@ -19,6 +19,7 @@ A Python application with a graphical user interface (GUI) that allows you to di
 - 🕹️ **PC Game Detection**: Sets your status when a PC game starts (Discord's list of ~10,000 known games, plus your own) and puts your previous status back when it closes
 - 👾 **Emulator Detection**: Reads the window title of RetroArch, PCSX2, DuckStation, Dolphin, RPCS3, Cemu, Ryujinx, yuzu, Citra, melonDS, mGBA, PPSSPP and ~40 other emulators, and sets the game from your database on its console
 - 💤 **Away Status**: After a while without keyboard, mouse or controller input, your status says "Away from keyboard" (or is cleared) and goes back the moment you return. Console games and anime never go away
+- ⏰ **Scheduled Statuses**: Set a favourite or clear your status at a time of day, every day, on weekdays, weekends or one day of the week
 - ⌨️ **Global Hotkeys**: Show or hide the window, set or clear your status, or switch to the next recent game from inside a game, without alt-tabbing
 - ⏳ **Countdown**: Show "1:29:59 left" instead of elapsed time, and choose what happens when it reaches 0: keep the status, switch to elapsed time, or clear it (a tray notification tells you when the window is hidden)
 - 🗔 **System Tray and Start with Windows**: Minimize to the tray and start at sign-in, so your status is set without opening the window. Right-click the tray icon and pick from **Recent games** (your last 5 statuses, with all their text, images and buttons) to switch status without opening the window
@@ -433,6 +434,17 @@ Turn on **Settings → Away status** to show friends when you've stepped away fr
 
 This is separate from the Stats tab's `IDLE_MINUTES`, which pauses play sessions in your playtime stats.
 
+### Scheduled Statuses
+
+Turn on **Settings → Scheduled statuses** to change your status at set times, e.g. a "Working" favourite at 09:00 on weekdays and **Clear status** at 23:30 every day.
+
+- Each entry sets one of your **Favourites** (save the status as one on the Presence tab first) or clears your status. Add one with **At** (a 24-hour time like `9:00` or `21:30`), the days (every day, weekdays, weekends or one day of the week) and **Set**; **✕** removes it.
+- If Discord isn't connected, or a detected game is running, when an entry comes due, it waits and runs once you're connected or the game closes.
+- If the app wasn't running at the time, the entry is skipped. If the PC was asleep, the latest entry that came due while it slept runs when it wakes, so your status matches the schedule.
+- An entry whose favourite you renamed or removed is shown in red and skipped; save a favourite under that name again to bring it back.
+
+The entries are kept in `schedule.json` in your user data folder.
+
 ### Global Hotkeys
 
 Turn on **Settings → Global hotkeys** to use these while another program, like a game, has focus:
@@ -502,6 +514,7 @@ JustAnotherDiscordRichPresenceApp/
 │   ├── episodes.py         # Anime episode tracking and saved progress
 │   ├── covers.py           # Cover art lookup (Wikipedia, AniList)
 │   ├── away.py             # Away status after a while without input
+│   ├── schedule.py         # Scheduled statuses (times, days, saved entries)
 │   ├── autostart.py        # Start with Windows (per-user Run key)
 │   └── single_instance.py  # Keeps to one running copy; opening it again shows the window
 ├── build_exe.bat           # Builds dist\JustAnotherDRP.exe with PyInstaller
@@ -575,6 +588,11 @@ MINUTES = 10
 # Show Away (keep the game, away text as the state) or Clear the status
 MODE = Show Away
 TEXT = Away from keyboard
+
+[Schedule]
+# Set favourites or clear your status at times of day (the times are kept in
+# schedule.json in your user data folder and set up in Settings)
+ENABLED = False
 ```
 
 ## Troubleshooting

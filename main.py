@@ -12,7 +12,7 @@ import os
 import sys
 import threading
 import urllib.request
-from app import app_state, autostart, away, covers, database, emulator_detect, episodes, game_detect, hotkeys, pipeline, single_instance, stats, theme
+from app import app_state, autostart, away, covers, database, emulator_detect, episodes, game_detect, hotkeys, pipeline, schedule, single_instance, stats, theme
 from app import tray as tray_module
 from app.database import GameDatabase
 from app.discord_rpc import (DiscordRPC, ACTIVITY_TYPES, STATUS_DISPLAY_TYPES, MAX_BUTTON_LABEL, make_buttons,
@@ -34,6 +34,7 @@ WATCHDOG_MS = 10_000  # how often to check the Discord connection, and retry whe
 COVER_DELAY_MS = 1000  # wait this long after a title is picked before looking up its cover
 DETECT_MS = 15_000    # how often to look for a running PC game
 AWAY_CHECK_MS = 5_000  # how often to check whether you've stepped away (or come back)
+SCHEDULE_CHECK_MS = 15_000  # how often to look for a scheduled status that has come due
 APP_ICON = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "app.ico")
 MAX_COUNTDOWN_MINUTES = 7 * 24 * 60
 PREVIEW_FETCH_DELAY_MS = 600  # download a preview image once the link hasn't changed for this long
@@ -123,6 +124,10 @@ class DiscordRPCApp:
         self.away_minutes = away.DEFAULT_MINUTES
         self.away_mode = away.MODE_AWAY
         self.away_text = away.DEFAULT_TEXT
+        self.schedule_enabled = False
+        self.schedule_entries = schedule.load()  # [{'time', 'days', 'action'}], by time
+        self.schedule_checked = datetime.now()   # entries due after this haven't run yet
+        self.schedule_pending = None  # a due entry waiting for Discord, or for a detected game to close
         self.keep_timer = False
         self.auto_connect = False
         self.local_db_path = DEFAULT_LOCAL_DB
@@ -222,6 +227,7 @@ class DiscordRPCApp:
             self.start_game_detection()
         self.root.after(DETECT_MS, self.detection_tick)
         self.root.after(AWAY_CHECK_MS, self.away_tick)
+        self.root.after(SCHEDULE_CHECK_MS, self.schedule_tick)
 
         # Auto-connect if enabled; the watchdog keeps retrying until Discord is up
         if self.auto_connect and self.client_id:
@@ -273,6 +279,7 @@ class DiscordRPCApp:
             print("config.ini: [Stats] IDLE_MINUTES should be a whole number; using 15")
             self.idle_minutes = 15
         self.away_enabled = get_bool('Away', 'ENABLED', False)
+        self.schedule_enabled = get_bool('Schedule', 'ENABLED', False)
         minutes = config.get('Away', 'MINUTES', fallback=str(away.DEFAULT_MINUTES)).strip()
         if away.minutes_problem(minutes):
             print(f"config.ini: [Away] MINUTES should be 1 to {away.MAX_MINUTES}; using {away.DEFAULT_MINUTES}")
@@ -807,6 +814,7 @@ class DiscordRPCApp:
             self.favourite_combo['values'] = names
         if hasattr(self, "tray"):
             self.tray.set_favourites(names)
+        self.refresh_schedule()  # entries show when their favourite is gone
 
     def store_favourites(self):
         try:
@@ -1383,6 +1391,7 @@ class DiscordRPCApp:
             lambda on: self.save_settings(**{'Settings.LOOKUP_COVER_ART': on}), pady=(6, 0))
 
         self.build_away_settings(form)
+        self.build_schedule_settings(form)
         if hotkeys.supported():
             self.build_hotkey_settings(form)
 
@@ -1593,6 +1602,176 @@ class DiscordRPCApp:
         self.away_watch.reset()
         self.log_message("Welcome back")
         self.resend_last_status()
+
+    # ------------------------------------------------------------ scheduled statuses
+
+    def build_schedule_settings(self, form):
+        """Scheduled statuses: an on/off switch, the entries, and a row to add one."""
+        form.add(theme.divider(form.body), pady=20)
+        self.schedule_var = self.add_setting_toggle(
+            form, "Scheduled statuses", self.schedule_enabled,
+            "Sets one of your favourites, or clears your status, at a time of day. Save the status "
+            "as a favourite on the Presence tab first. If Discord isn't connected or a detected game "
+            "is running when one comes due, it waits until that's over.",
+            self.set_schedule_enabled, pady=(6, 12))
+        self.schedule_list = tk.Frame(form.body, bg=theme.BG)
+        self.schedule_list.columnconfigure(0, weight=1)
+        form.add(self.schedule_list)
+
+        add = tk.Frame(form.body, bg=theme.BG)
+        add.columnconfigure(2, weight=1)
+
+        def label(text, row):
+            tk.Label(add, text=text, bg=theme.BG, fg=theme.TEXT, font=theme.FONT_BODY).grid(
+                row=row, column=0, sticky="w", padx=(0, 8))
+
+        label("At", 0)
+        box, self.schedule_time_entry = theme.make_entry(add)
+        self.schedule_time_entry.config(width=6)
+        box.grid(row=0, column=1, sticky="w", padx=(0, 8))
+        self.schedule_days_var = tk.StringVar(value=schedule.DAYS[0])
+        ttk.Combobox(add, state='readonly', font=theme.FONT_BODY, width=11, values=schedule.DAYS,
+                     textvariable=self.schedule_days_var).grid(row=0, column=2, columnspan=2, sticky="ew")
+        label("Set", 1)
+        self.schedule_action_var = tk.StringVar()
+        self.schedule_action_combo = ttk.Combobox(add, state='readonly', font=theme.FONT_BODY,
+                                                  textvariable=self.schedule_action_var)
+        self.schedule_action_combo.grid(row=1, column=1, columnspan=2, sticky="ew", pady=(8, 0))
+        theme.FlatButton(add, text="Add", variant="secondary", padx=10, pady=4,
+                         command=lambda: self.add_schedule_entry()).grid(
+            row=1, column=3, sticky="ns", padx=(8, 0), pady=(8, 0))
+        self.schedule_problem = theme.hint_label(add, "")
+        self.schedule_problem.config(fg=theme.RED)
+        self.schedule_problem.grid(row=2, column=0, columnspan=4, sticky="w", pady=(6, 0))
+        self.schedule_problem.grid_remove()
+        form.add(add, pady=(4, 0))
+        self.schedule_time_entry.bind("<Return>", lambda e: self.add_schedule_entry())
+        self.refresh_schedule()
+
+    def refresh_schedule(self):
+        """List the entries, and offer your favourites to add."""
+        if not hasattr(self, "schedule_list"):
+            return
+        for child in self.schedule_list.winfo_children():
+            child.destroy()
+        names = [f['name'] for f in self.favourites]
+        for n, entry in enumerate(self.schedule_entries):
+            row = tk.Frame(self.schedule_list, bg=theme.BG)
+            row.columnconfigure(0, weight=1)
+            missing = entry['action'] != schedule.CLEAR and entry['action'] not in names
+            text = schedule.describe(entry) + ("  (no such favourite)" if missing else "")
+            tk.Label(row, text=text, bg=theme.BG, fg=theme.RED if missing else theme.TEXT_STRONG,
+                     font=theme.FONT_BODY, anchor="w", justify="left", wraplength=380).grid(
+                row=0, column=0, sticky="w")
+            self.icon_button(row, "✕", command=lambda e=entry: self.remove_schedule_entry(e)).grid(
+                row=0, column=1, sticky="e", padx=(8, 0))
+            row.grid(row=n, column=0, sticky="ew", pady=(0, 6))
+        if not self.schedule_entries:
+            theme.hint_label(self.schedule_list, "Nothing scheduled yet.").grid(
+                row=0, column=0, sticky="w", pady=(0, 6))
+        choices = names + [schedule.CLEAR]
+        self.schedule_action_combo['values'] = choices
+        if self.schedule_action_var.get() not in choices:
+            self.schedule_action_var.set(choices[0])
+
+    def store_schedule(self):
+        try:
+            schedule.save(self.schedule_entries)
+        except OSError as e:
+            self.log_message(f"WARNING: Could not save your schedule: {e}")
+        self.refresh_schedule()
+
+    def add_schedule_entry(self):
+        time_text = self.schedule_time_entry.get()
+        action = self.schedule_action_var.get()
+        problem = schedule.time_problem(time_text)
+        if not problem and action not in self.schedule_action_combo['values']:
+            problem = "Pick a favourite, or Clear status."
+        entry = None
+        if not problem:
+            entry = {'time': schedule.format_time(time_text), 'days': self.schedule_days_var.get(),
+                     'action': action}
+            if entry in self.schedule_entries:
+                problem = "That's already in your schedule."
+            elif len(self.schedule_entries) >= schedule.LIMIT:
+                problem = f"You can schedule up to {schedule.LIMIT} statuses. Remove one to make room."
+        if problem:
+            self.schedule_problem.config(text=problem)
+            self.schedule_problem.grid()
+            return
+        self.schedule_problem.grid_remove()
+        self.schedule_entries = sorted(self.schedule_entries + [entry], key=schedule.sort_key)
+        self.store_schedule()
+        self.schedule_time_entry.delete(0, tk.END)
+        self.log_message(f"Scheduled {schedule.describe(entry)}")
+
+    def remove_schedule_entry(self, entry):
+        self.schedule_entries = [e for e in self.schedule_entries if e is not entry]
+        if self.schedule_pending is entry:
+            self.schedule_pending = None
+        self.store_schedule()
+        self.log_message(f"Removed from your schedule: {schedule.describe(entry)}")
+
+    def set_schedule_enabled(self, enabled):
+        self.save_settings(**{'Schedule.ENABLED': enabled})
+        self.schedule_enabled = enabled
+        self.schedule_checked = datetime.now()  # turning it on doesn't run what was due earlier
+        self.schedule_pending = None
+        self.log_message("Scheduled statuses on" if enabled else "Scheduled statuses off")
+
+    def schedule_tick(self):
+        try:
+            self.check_schedule()
+        finally:
+            self.root.after(SCHEDULE_CHECK_MS, self.schedule_tick)
+
+    def check_schedule(self, now=None):
+        """Run the entry that came due since the last check, or one still waiting."""
+        now = now or datetime.now()
+        since, self.schedule_checked = self.schedule_checked, now
+        if not self.schedule_enabled or now < since:  # off, or the clock was set back
+            return
+        entry = schedule.due(self.schedule_entries, since, now)
+        if entry:
+            self.run_scheduled(entry)
+        else:
+            self.run_pending_schedule()
+
+    def schedule_blocker(self):
+        """What a due entry waits for (as "until ..." text), or None if it can run now."""
+        if not self.connected:
+            return "you're connected to Discord"
+        detected = self.detected
+        if detected and not detected.get('failed') and not detected['overridden']:
+            return f"{detected['game']['name']} closes"
+        return None
+
+    def run_pending_schedule(self):
+        if self.schedule_pending and self.schedule_enabled:
+            self.run_scheduled(self.schedule_pending, waiting=True)
+
+    def run_scheduled(self, entry, waiting=False):
+        """Set the entry's favourite (or clear the status), or keep it waiting until it can be."""
+        blocker = self.schedule_blocker()
+        if blocker:
+            if not waiting:
+                self.log_message(f"Scheduled {schedule.describe(entry)}: waiting until {blocker}")
+            self.schedule_pending = entry
+            return
+        self.schedule_pending = None
+        if entry['action'] == schedule.CLEAR:
+            self.clear_presence(quiet=True)
+            message = "Scheduled: status cleared"
+            self.log_message(message)
+            self.tray.notify(message)
+            return
+        favourite = self.favourite_named(entry['action'])
+        if favourite is None:
+            self.log_message(f"WARNING: Scheduled {schedule.describe(entry)}, but you have no favourite "
+                             "called that any more")
+            return
+        self.favourite_combo.set(favourite['name'])
+        self.apply_saved_form(favourite['form'], f"{favourite['name']} (scheduled)")
 
     def add_setting_toggle(self, form, label, value, hint, on_change, pady=(6, 20)):
         """A labelled on/off switch; on_change(new value) runs whenever it's flipped."""
@@ -2118,6 +2297,7 @@ class DiscordRPCApp:
             self.want_connection = True
             self.set_connected(True)
             self.log_message("Successfully connected to Discord")
+            self.run_pending_schedule()
         else:
             messagebox.showerror("Connection Error", 
                                "Failed to connect to Discord.\n\n"
@@ -2161,6 +2341,7 @@ class DiscordRPCApp:
         self.set_connected(True)
         self.log_message("Connected to Discord")
         self.resend_last_status()
+        self.run_pending_schedule()
     
     def reload_database(self):
         """Re-read the current database source (in the background: a Google Sheet can take a while)."""
@@ -3245,6 +3426,12 @@ That's it! Click "Load" to import your games from Google Sheets.
 
     def end_detected_game(self):
         """The detected game closed: put back the status from before it, or clear it."""
+        try:
+            self.put_back_after_detected_game()
+        finally:
+            self.run_pending_schedule()  # a scheduled status that came due while it ran
+
+    def put_back_after_detected_game(self):
         detected, self.detected = self.detected, None
         title = detected['game']['name']
         if detected.get('failed'):

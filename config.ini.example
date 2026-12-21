@@ -54,6 +54,11 @@ MINUTES = 10
 MODE = Show Away
 TEXT = Away from keyboard
 
+[Schedule]
+# Set favourites or clear your status at times of day (the times are kept in
+# schedule.json in your user data folder and set up in Settings)
+ENABLED = False
+
 [Hotkeys]
 # Keys that work while another program has focus; leave a key empty to turn it off
 ENABLED = False
