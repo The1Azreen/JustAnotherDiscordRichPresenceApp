@@ -59,6 +59,10 @@ TEXT = Away from keyboard
 # schedule.json in your user data folder and set up in Settings)
 ENABLED = False
 
+[Backup]
+# Make a backup once a week in the backups folder of your user data folder
+AUTO = False
+
 [Updates]
 # Look for a newer release on GitHub at startup and once a day (nothing is
 # downloaded or installed until you choose to)

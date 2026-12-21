@@ -9,11 +9,12 @@ import copy
 import queue
 import io
 import os
+import subprocess
 import sys
 import threading
 import urllib.request
 import webbrowser
-from app import VERSION, app_state, autostart, away, covers, database, emulator_detect, episodes, game_detect, hotkeys, pipeline, schedule, single_instance, stats, theme, updates
+from app import VERSION, app_state, autostart, away, backup, covers, database, emulator_detect, episodes, game_detect, hotkeys, pipeline, schedule, single_instance, stats, theme, updates
 from app import tray as tray_module
 from app.database import GameDatabase
 from app.discord_rpc import (DiscordRPC, ACTIVITY_TYPES, STATUS_DISPLAY_TYPES, MAX_BUTTON_LABEL, make_buttons,
@@ -38,6 +39,8 @@ AWAY_CHECK_MS = 5_000  # how often to check whether you've stepped away (or come
 SCHEDULE_CHECK_MS = 15_000  # how often to look for a scheduled status that has come due
 UPDATE_FIRST_MS = 20_000          # look for a new version this long after startup...
 UPDATE_EVERY_MS = 24 * 3600_000   # ...and then once a day
+BACKUP_FIRST_MS = 60_000          # make a due weekly backup this long after startup...
+BACKUP_EVERY_MS = 6 * 3600_000    # ...or when it comes due while the app runs
 APP_ICON = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "app.ico")
 MAX_COUNTDOWN_MINUTES = 7 * 24 * 60
 PREVIEW_FETCH_DELAY_MS = 600  # download a preview image once the link hasn't changed for this long
@@ -135,6 +138,9 @@ class DiscordRPCApp:
         self.update_notified = ''     # version a notification was last shown for, so it's shown once
         self.update_found = None      # updates.latest_release() of a newer version, once found
         self.update_checking = False
+        self.auto_backup = False      # a backup in the backups folder once a week
+        self.backup_running = False
+        self.restart_after_close = False  # set by a restore: main() starts the app again
         self.keep_timer = False
         self.auto_connect = False
         self.local_db_path = DEFAULT_LOCAL_DB
@@ -236,6 +242,7 @@ class DiscordRPCApp:
         self.root.after(AWAY_CHECK_MS, self.away_tick)
         self.root.after(SCHEDULE_CHECK_MS, self.schedule_tick)
         self.root.after(UPDATE_FIRST_MS, self.update_tick)
+        self.root.after(BACKUP_FIRST_MS, self.backup_tick)
 
         # Auto-connect if enabled; the watchdog keeps retrying until Discord is up
         if self.auto_connect and self.client_id:
@@ -289,6 +296,7 @@ class DiscordRPCApp:
         self.away_enabled = get_bool('Away', 'ENABLED', False)
         self.schedule_enabled = get_bool('Schedule', 'ENABLED', False)
         self.check_updates = get_bool('Updates', 'CHECK', True)
+        self.auto_backup = get_bool('Backup', 'AUTO', False)
         self.update_notified = config.get('Updates', 'NOTIFIED', fallback='').strip()
         minutes = config.get('Away', 'MINUTES', fallback=str(away.DEFAULT_MINUTES)).strip()
         if away.minutes_problem(minutes):
@@ -1484,6 +1492,7 @@ class DiscordRPCApp:
         form.add(theme.hint_label(form.body, "Re-read the current source after editing your games."),
                  pady=(6, 0))
 
+        self.build_backup_settings(form)
         self.build_update_settings(form)
 
     def build_away_settings(self, form):
@@ -1619,6 +1628,138 @@ class DiscordRPCApp:
         self.away_watch.reset()
         self.log_message("Welcome back")
         self.resend_last_status()
+
+    # ------------------------------------------------------------ backup and restore
+
+    def build_backup_settings(self, form):
+        form.add(theme.divider(form.body), pady=20)
+        form.add(theme.section_label(form.body, "Backup and restore"), pady=(0, 6))
+        row = tk.Frame(form.body, bg=theme.BG)
+        for n, (text, command) in enumerate((("Back up...", self.back_up), ("Restore...", self.restore_backup),
+                                             ("Backups folder", self.open_backups_folder))):
+            theme.FlatButton(row, text=text, variant="secondary", padx=10, pady=4, command=command).grid(
+                row=0, column=n, padx=(0 if n == 0 else 8, 0))
+        form.add(row, sticky="w")
+        form.add(theme.hint_label(form.body, "One zip file with your settings, favourites, recent games, "
+                                             "schedule, anime progress, play history and local game database. "
+                                             "Your Google credentials file is never included."),
+                 pady=(6, 16))
+        self.auto_backup_var = self.add_setting_toggle(
+            form, "Weekly backups", self.auto_backup,
+            f"Makes a backup once a week in the backups folder, keeping the last {backup.AUTO_KEEP}. "
+            "Restoring also saves what you had there first.",
+            self.set_auto_backup, pady=(6, 0))
+
+    def backup_database_path(self):
+        """The local database file, to include in backups; None for Google Sheets."""
+        if self.db is None or self.db.use_google_sheets:
+            return None
+        path = getattr(self.db, "db_path", None)
+        return path if path and os.path.isfile(path) else None
+
+    def set_auto_backup(self, enabled):
+        self.save_settings(**{'Backup.AUTO': enabled})
+        self.auto_backup = enabled
+        self.log_message("Weekly backups on" if enabled else "Weekly backups off")
+        if enabled:
+            self.make_auto_backup()
+
+    def open_backups_folder(self):
+        folder = backup.backups_dir()
+        os.makedirs(folder, exist_ok=True)
+        open_folder(folder)
+
+    def back_up(self):
+        path = filedialog.asksaveasfilename(
+            title="Save a backup", defaultextension=".zip", initialfile=backup.default_name(),
+            initialdir=self.export_dir or os.path.expanduser("~"), filetypes=[("Backup", "*.zip")])
+        if not path:
+            return
+        try:
+            included = backup.create(path, app_state.CONFIG_PATH, self.backup_database_path())
+        except backup.BackupError as e:
+            self.log_message(f"ERROR: {e}")
+            messagebox.showerror("Backup failed", str(e))
+            return
+        self.export_dir = os.path.dirname(path)
+        self.log_message(f"Backed up {', '.join(included) or 'nothing'} to {path}")
+        messagebox.showinfo("Backup saved", f"Saved {len(included)} files to\n{path}")
+
+    def backup_tick(self):
+        try:
+            if self.auto_backup and backup.auto_due():
+                self.make_auto_backup()
+        finally:
+            self.root.after(BACKUP_EVERY_MS, self.backup_tick)
+
+    def make_auto_backup(self):
+        """This week's backup, in the background."""
+        if self.backup_running:
+            return
+        self.backup_running = True
+        database = self.backup_database_path()
+
+        def work():
+            try:
+                dest, problem = backup.create_kept(backup.AUTO_PREFIX, backup.AUTO_KEEP,
+                                                   app_state.CONFIG_PATH, database), None
+            except backup.BackupError as e:
+                dest, problem = None, str(e)
+            self.post(self.on_auto_backup_done, dest, problem)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def on_auto_backup_done(self, dest, problem):
+        self.backup_running = False
+        if problem:
+            self.log_message(f"WARNING: Weekly backup failed: {problem}")
+        else:
+            self.log_message(f"Weekly backup saved: {os.path.basename(dest)}")
+
+    def restore_backup(self):
+        path = filedialog.askopenfilename(
+            title="Restore a backup", initialdir=self.export_dir or backup.backups_dir(),
+            filetypes=[("Backup", "*.zip")])
+        if not path:
+            return
+        try:
+            manifest = backup.read_manifest(path)
+        except backup.BackupError as e:
+            messagebox.showerror("Can't restore", str(e))
+            return
+        created = manifest.get('created')
+        when = (datetime.fromtimestamp(created).strftime("%d %b %Y, %H:%M")
+                if isinstance(created, (int, float)) else "an unknown date")
+        files = manifest.get('files') if isinstance(manifest.get('files'), list) else []
+        if not messagebox.askyesno(
+                "Restore backup?",
+                f"Restore the backup from {when}?\n\n"
+                f"It replaces these with the backup's: {', '.join(map(str, files)) or 'nothing'}.\n\n"
+                "What you have now is saved first, in the backups folder. The app restarts to finish."):
+            return
+        # Nothing may write to the play history between the safety backup and the restore
+        self.session_logger.stop("exit")
+        self.session_logger.enabled = False
+        database = self.backup_database_path()
+        try:
+            safety = backup.create_kept(backup.SAFETY_PREFIX, backup.SAFETY_KEEP, app_state.CONFIG_PATH, database)
+        except backup.BackupError as e:
+            self.session_logger.enabled = True
+            messagebox.showerror("Can't restore", f"Couldn't save what you have now first, so nothing was "
+                                                  f"restored.\n\n{e}")
+            return
+        try:
+            restored, database_written = backup.restore(path, app_state.CONFIG_PATH)
+            if database_written and database_written != manifest.get('database_path'):
+                # Its old folder is gone: point the restored settings at where it went
+                app_state.save_config({('Settings', 'LOCAL_DATABASE'): database_written})
+        except (backup.BackupError, OSError) as e:
+            messagebox.showerror("Restore failed", f"{e}\n\nWhat you had before is saved as\n{safety}\n\n"
+                                                   "The app restarts now.")
+        else:
+            messagebox.showinfo("Backup restored", f"Restored {len(restored)} files. The app restarts now.")
+        self.restart_after_close = True
+        self.on_closing()
 
     # ------------------------------------------------------------ updates
 
@@ -3614,6 +3755,21 @@ def main():
         root.mainloop()
     finally:
         instance.release()
+    if app.restart_after_close:
+        relaunch()
+
+
+def relaunch():
+    """Start the app again (after a restore), now that this copy has let go of the single-instance lock."""
+    if getattr(sys, "frozen", False):
+        # A fresh copy of the exe, not a child sharing this one's unpacked files
+        args, env = [sys.executable], dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1")
+    else:
+        args, env = [sys.executable, os.path.abspath(__file__)], None
+    try:
+        subprocess.Popen(args, env=env, close_fds=True)
+    except OSError as e:
+        print(f"Could not start the app again: {e}")
 
 
 if __name__ == "__main__":

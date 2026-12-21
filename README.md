@@ -20,6 +20,7 @@ A Python application with a graphical user interface (GUI) that allows you to di
 - 👾 **Emulator Detection**: Reads the window title of RetroArch, PCSX2, DuckStation, Dolphin, RPCS3, Cemu, Ryujinx, yuzu, Citra, melonDS, mGBA, PPSSPP and ~40 other emulators, and sets the game from your database on its console
 - 💤 **Away Status**: After a while without keyboard, mouse or controller input, your status says "Away from keyboard" (or is cleared) and goes back the moment you return. Console games and anime never go away
 - ⏰ **Scheduled Statuses**: Set a favourite or clear your status at a time of day, every day, on weekdays, weekends or one day of the week
+- 💾 **Backup and Restore**: Your settings, favourites, schedule, anime progress, play history and game database in one zip file, with optional weekly backups
 - 🔔 **Update Checker**: Tells you when a newer release is on GitHub, and opens its download page if you want it
 - ⌨️ **Global Hotkeys**: Show or hide the window, set or clear your status, or switch to the next recent game from inside a game, without alt-tabbing
 - ⏳ **Countdown**: Show "1:29:59 left" instead of elapsed time, and choose what happens when it reaches 0: keep the status, switch to elapsed time, or clear it (a tray notification tells you when the window is hidden)
@@ -446,6 +447,17 @@ Turn on **Settings → Scheduled statuses** to change your status at set times, 
 
 The entries are kept in `schedule.json` in your user data folder.
 
+### Backup and Restore
+
+**Settings → Backup and restore**:
+
+- **Back up...** saves one zip file with `config.ini`, your favourites, recent games, last status, schedule, anime progress, cover art finds, play history (Stats) and, if you use a local file, your game database. Your Google `credentials.json` is never included: it's a secret key.
+- **Restore...** puts a backup's files back. It first saves what you have now as a `before-restore-...` backup (the last 5 are kept), then restarts the app to load everything. The game database goes back where it was, or next to the app if that folder is gone.
+- **Weekly backups** (off by default) makes an `auto-...` backup once a week, keeping the last 4.
+- **Backups folder** opens the `backups` folder in your user data folder, where the weekly and before-restore backups are.
+
+A backup from another PC works too, e.g. to move to a new one: install the app, then restore.
+
 ### Update Checker
 
 **Settings → Check for updates** (on by default) asks GitHub for this repo's latest Release 20 seconds after startup and once a day. When it's newer than the version you're running (shown in Settings), an **Update available** button appears at the top of the window, the Log says so, and a notification appears if the window is hidden in the tray (once per version). Click the button to read what's new and open the Release page to download it. **Check now** asks straight away.
@@ -531,6 +543,7 @@ JustAnotherDiscordRichPresenceApp/
 │   ├── away.py             # Away status after a while without input
 │   ├── schedule.py         # Scheduled statuses (times, days, saved entries)
 │   ├── updates.py          # Update checker (GitHub Releases)
+│   ├── backup.py           # Backup and restore (one zip file)
 │   ├── autostart.py        # Start with Windows (per-user Run key)
 │   └── single_instance.py  # Keeps to one running copy; opening it again shows the window
 ├── build_exe.bat           # Builds dist\JustAnotherDRP.exe with PyInstaller
@@ -609,6 +622,10 @@ TEXT = Away from keyboard
 # Set favourites or clear your status at times of day (the times are kept in
 # schedule.json in your user data folder and set up in Settings)
 ENABLED = False
+
+[Backup]
+# Make a backup once a week in the backups folder of your user data folder
+AUTO = False
 
 [Updates]
 # Look for a newer release on GitHub at startup and once a day (nothing is
