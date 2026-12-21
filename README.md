@@ -25,6 +25,7 @@ A Python application with a graphical user interface (GUI) that allows you to di
 - 📊 **Playtime Stats**: Sessions are logged automatically; the Stats tab shows playtime trends, top games and recent sessions
 - 🎨 **Console Themes**: The UI recolours itself for PlayStation, Xbox, Nintendo, Sega, SNK, Bandai or NEC when you switch console
 - 📺 **Anime by Decade**: Anime series, films and OVAs from the 1960s to the 2020s, shown as "Watching", with an anime theme
+- ⭐ **Favourites**: Save statuses under your own names (several per game, e.g. "Okami speedrun"), load them from the Presence tab, or set one from the tray in one click
 - 🖼️ **Cover Art Lookup**: Finds a missing cover on Wikipedia (games) or AniList (anime, with its episode count), from a button on the Images tab or automatically when you pick the title
 - 🔢 **Episode Tracking**: "Episode 7 of 26" as your anime's state line, your place kept for each title, and Next episode in the tray or on a hotkey, restarting the timer
 
@@ -216,6 +217,17 @@ Optional columns (leave them out, or leave cells empty, if you don't need them):
 ### Anime by Decade
 
 Sheets named `Anime <decade>` (for example `Anime 1990s`) hold anime TV series, films and OVAs instead of games. When the database has any, a **Games / Anime** switch appears above the Console box on the Presence tab. **Anime** lists the decades in that box (labelled Decade), renames the Game box to Title, and switches the UI to the anime colours. The rows use the same columns as games, with `Activity` set to `Watching`, so Discord shows "Watching Cowboy Bebop". Anime sessions never pause for idle, because you don't touch the PC during an episode. Their small image is a decade badge from `assets/badges/anime-<decade>.png`.
+
+### Favourites
+
+Recent games keeps your last 5 statuses; **Favourites** keeps the ones you choose, up to 50, until you remove them. The row is under the preview card on the Presence tab.
+
+- **Save**: type a name in the Favourites box (or leave it empty to use the game's, e.g. "Okami · PS2") and click **★ Save** (or press Enter). Everything in the form is kept: text, images, links, buttons, party size, timer and countdown settings. Several favourites can be the same game with different text, e.g. "Okami speedrun" and "Okami 100%". Saving under a name you already have asks before replacing it.
+- **Load**: pick one from the box to fill the form; **Apply status** sends it, like any edit.
+- **Set from the tray**: right-click the tray icon, **Favourites**, and pick one to set it as your status straight away.
+- **Remove**: pick it in the box and click **Remove**.
+
+They're kept in `favourites.json` in your user data folder. An anime favourite opens at the episode you've got to, not the one it was saved at.
 
 ### Cover Art Lookup
 

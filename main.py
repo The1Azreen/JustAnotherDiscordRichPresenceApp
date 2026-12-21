@@ -166,6 +166,7 @@ class DiscordRPCApp:
         self.reset_buttons = []    # (entry, database column, button)
         self.stats_period = "This month"
         self.recent_statuses = app_state.load_recent_statuses()  # forms of recent games, newest first
+        self.favourites = app_state.load_favourites()  # [{'name', 'form'}] you saved, in your order
         self.export_dir = None         # folder of the last stats export, offered again next time
         self.preview_urls = {}     # slot ("large"/"small") -> URL currently shown
         self.preview_photos = {}   # slot -> PhotoImage, kept alive while displayed
@@ -197,8 +198,10 @@ class DiscordRPCApp:
         self.tray = tray_module.Tray(APP_ICON, self.post, on_show=self.show_window,
                                      on_clear=lambda: self.clear_presence(quiet=True), on_quit=self.on_closing,
                                      on_recent=self.apply_recent_status,
-                                     on_next_episode=lambda: self.send_next_episode())
+                                     on_next_episode=lambda: self.send_next_episode(),
+                                     on_favourite=self.apply_favourite)
         self.refresh_tray_recent()
+        self.refresh_favourites()
         if self.hotkeys_enabled:
             self.register_hotkeys()
         self.root.bind("<Unmap>", self.on_unmap, add="+")
@@ -517,6 +520,7 @@ class DiscordRPCApp:
         """Game picker, presence text and a live Discord-style preview."""
         form = self.add_tab("Presence")
         form.add(self.build_preview_card(form.body), pady=(0, 20))
+        self.build_favourites_row(form)
 
         # Games / Anime switch, styled like the tab bar; only shown when the database has anime sheets
         self.media_row = tk.Frame(form.body, bg=theme.BG)
@@ -753,6 +757,96 @@ class DiscordRPCApp:
                     message = f"Couldn't set {label}; see the Log tab"
         self.log_message(message)
         self.tray.notify(message)
+
+    # ------------------------------------------------------------ favourites
+
+    def build_favourites_row(self, form):
+        """Pick a favourite to load it, or type a name and Save to keep the form as one."""
+        form.add(theme.section_label(form.body, "Favourites"), pady=(0, 6))
+        row = tk.Frame(form.body, bg=theme.BG)
+        row.columnconfigure(0, weight=1)
+        self.favourite_combo = ttk.Combobox(row, font=theme.FONT_BODY)
+        self.favourite_combo.grid(row=0, column=0, sticky="ew")
+        theme.FlatButton(row, text="★ Save", variant="secondary", padx=10, pady=4,
+                         command=lambda: self.save_favourite()).grid(row=0, column=1, sticky="ns", padx=(8, 0))
+        self.remove_favourite_button = theme.FlatButton(row, text="Remove", variant="secondary", padx=10, pady=4,
+                                                        command=lambda: self.remove_favourite())
+        self.remove_favourite_button.grid(row=0, column=2, sticky="ns", padx=(8, 0))
+        form.add(row)
+        form.add(theme.hint_label(form.body, "Pick one to load it into the form. To keep the form as a "
+                                             "favourite, type a name (or leave it empty for the game's) "
+                                             "and click Save. The tray menu sets a favourite in one click."),
+                 pady=(6, 20))
+        self.favourite_combo.bind('<<ComboboxSelected>>', lambda e: self.load_favourite(self.favourite_combo.get()))
+        self.favourite_combo.bind('<Return>', lambda e: self.save_favourite())
+        self.refresh_favourites()
+
+    def favourite_named(self, name):
+        return next((f for f in self.favourites if f['name'] == str(name).strip()), None)
+
+    def refresh_favourites(self):
+        """Show the favourites in the dropdown and the tray."""
+        names = [f['name'] for f in self.favourites]
+        if hasattr(self, "favourite_combo"):
+            self.favourite_combo['values'] = names
+        if hasattr(self, "tray"):
+            self.tray.set_favourites(names)
+
+    def store_favourites(self):
+        try:
+            app_state.save_favourites(self.favourites)
+        except OSError as e:
+            self.log_message(f"WARNING: Could not save your favourites: {e}")
+        self.refresh_favourites()
+
+    def save_favourite(self):
+        """Keep the form as a favourite, under the name typed (or the game's name)."""
+        form = self.form_state()
+        if not (form.get('game', '').strip() or form.get('details', '').strip() or form.get('state', '').strip()):
+            self.log_message("Nothing to save as a favourite: pick a game or fill in the text first")
+            return
+        name = self.favourite_combo.get().strip() or self.recent_label(form)
+        existing = self.favourite_named(name)
+        if existing and existing['form'] != form and not messagebox.askyesno(
+                "Replace favourite?", f"You already have a favourite called {name}.\n\n"
+                                      "Replace it with what's in the form?"):
+            return
+        if not existing and len(self.favourites) >= app_state.FAVOURITES_LIMIT:
+            messagebox.showinfo("Favourites full", f"You can keep up to {app_state.FAVOURITES_LIMIT} "
+                                                   "favourites. Remove one to make room.")
+            return
+        self.favourites = app_state.put_favourite(self.favourites, name, copy.deepcopy(form))
+        self.store_favourites()
+        self.favourite_combo.set(name)
+        self.log_message(f"{'Updated' if existing else 'Saved'} favourite: {name}")
+
+    def load_favourite(self, name):
+        """Picked from the dropdown: fill the form (Apply status sends it, like any edit)."""
+        favourite = self.favourite_named(name)
+        if favourite is None:
+            return
+        self.restore_form(copy.deepcopy(favourite['form']))
+        self.update_preview()
+        self.log_message(f"Loaded favourite: {favourite['name']}")
+
+    def remove_favourite(self):
+        favourite = self.favourite_named(self.favourite_combo.get())
+        if favourite is None:
+            self.log_message("Pick the favourite to remove first")
+            return
+        if not messagebox.askyesno("Remove favourite?", f"Remove {favourite['name']} from your favourites?"):
+            return
+        self.favourites = [f for f in self.favourites if f is not favourite]
+        self.store_favourites()
+        self.favourite_combo.set("")
+        self.log_message(f"Removed favourite: {favourite['name']}")
+
+    def apply_favourite(self, name):
+        """Chosen from the tray: fill the form with a favourite and set it as your status."""
+        favourite = self.favourite_named(name)
+        if favourite is not None:
+            self.favourite_combo.set(favourite['name'])
+            self.apply_saved_form(favourite['form'], favourite['name'])
 
     # ------------------------------------------------------------ cover art lookup
 
@@ -2791,9 +2885,11 @@ That's it! Click "Load" to import your games from Google Sheets.
     def apply_recent_status(self, key):
         """Chosen from the tray: fill the form with a recent game and set it as your status."""
         form = next((f for f in self.recent_statuses if app_state.recent_key(f) == key), None)
-        if form is None:
-            return
-        label = self.recent_label(form)
+        if form is not None:
+            self.apply_saved_form(form, self.recent_label(form))
+
+    def apply_saved_form(self, form, label):
+        """Fill the form with a saved status (recent or favourite), send it and say how it went."""
         self.restore_form(copy.deepcopy(form))
         if not self.connected:
             message = f"Not connected to Discord; {label} is ready in the window"

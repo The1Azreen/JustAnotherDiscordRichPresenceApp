@@ -130,3 +130,41 @@ def load_recent_statuses(path=None):
 
 def save_recent_statuses(recent, path=None):
     _save_json(list(recent), path or recent_statuses_path())
+
+
+FAVOURITES_LIMIT = 50
+
+
+def favourites_path():
+    return os.path.join(default_data_dir(), "favourites.json")
+
+
+def load_favourites(path=None):
+    """Saved favourites, [{'name', 'form'}] in the order you saved them; [] if unreadable."""
+    try:
+        with open(path or favourites_path(), encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return []
+    if not isinstance(data, list):
+        return []
+    favourites, names = [], set()
+    for item in data:
+        if (isinstance(item, dict) and isinstance(item.get('form'), dict)
+                and str(item.get('name') or '').strip() and item['name'].strip() not in names):
+            names.add(item['name'].strip())
+            favourites.append({'name': item['name'].strip(), 'form': item['form']})
+    return favourites[:FAVOURITES_LIMIT]
+
+
+def save_favourites(favourites, path=None):
+    _save_json(list(favourites), path or favourites_path())
+
+
+def put_favourite(favourites, name, form):
+    """The list with this favourite saved: replacing one of the same name in its place, else added last."""
+    name = str(name).strip()
+    item = {'name': name, 'form': form}
+    if any(f['name'] == name for f in favourites):
+        return [item if f['name'] == name else f for f in favourites]
+    return list(favourites) + [item]
