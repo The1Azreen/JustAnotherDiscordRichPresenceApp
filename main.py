@@ -12,12 +12,12 @@ import os
 import sys
 import threading
 import urllib.request
-from app import app_state, autostart, covers, database, emulator_detect, episodes, game_detect, hotkeys, pipeline, single_instance, stats, theme
+from app import app_state, autostart, away, covers, database, emulator_detect, episodes, game_detect, hotkeys, pipeline, single_instance, stats, theme
 from app import tray as tray_module
 from app.database import GameDatabase
 from app.discord_rpc import (DiscordRPC, ACTIVITY_TYPES, STATUS_DISPLAY_TYPES, MAX_BUTTON_LABEL, make_buttons,
                          text_problem, link_problem, button_problems)
-from app.session_log import SessionLogger, HEARTBEAT_SECONDS
+from app.session_log import SessionLogger, HEARTBEAT_SECONDS, seconds_since_any_input
 import time
 from datetime import datetime
 
@@ -33,6 +33,7 @@ DEFAULT_LOCAL_DB = "games_database.xlsx"
 WATCHDOG_MS = 10_000  # how often to check the Discord connection, and retry when it's gone
 COVER_DELAY_MS = 1000  # wait this long after a title is picked before looking up its cover
 DETECT_MS = 15_000    # how often to look for a running PC game
+AWAY_CHECK_MS = 5_000  # how often to check whether you've stepped away (or come back)
 APP_ICON = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "app.ico")
 MAX_COUNTDOWN_MINUTES = 7 * 24 * 60
 PREVIEW_FETCH_DELAY_MS = 600  # download a preview image once the link hasn't changed for this long
@@ -118,6 +119,10 @@ class DiscordRPCApp:
         self.google_sheet_url = ""
         self.credentials_path = ""
         self.idle_minutes = 15
+        self.away_enabled = False     # show Away (or clear the status) after no input for a while
+        self.away_minutes = away.DEFAULT_MINUTES
+        self.away_mode = away.MODE_AWAY
+        self.away_text = away.DEFAULT_TEXT
         self.keep_timer = False
         self.auto_connect = False
         self.local_db_path = DEFAULT_LOCAL_DB
@@ -184,6 +189,7 @@ class DiscordRPCApp:
         # leaves the PC untouched, so those sessions never pause for idle
         self.session_logger = SessionLogger(idle_minutes=self.idle_minutes,
                                             pauses_when_idle=played_on_pc)
+        self.away_watch = away.AwayWatch(self.away_minutes, seconds_since_any_input)
         self.root.after(COMPACT_FIRST_MS, self.compact_history)
         
         # Initialize database based on config
@@ -215,6 +221,7 @@ class DiscordRPCApp:
         if self.detect_games or self.detect_emulators:
             self.start_game_detection()
         self.root.after(DETECT_MS, self.detection_tick)
+        self.root.after(AWAY_CHECK_MS, self.away_tick)
 
         # Auto-connect if enabled; the watchdog keeps retrying until Discord is up
         if self.auto_connect and self.client_id:
@@ -265,6 +272,15 @@ class DiscordRPCApp:
         except ValueError:
             print("config.ini: [Stats] IDLE_MINUTES should be a whole number; using 15")
             self.idle_minutes = 15
+        self.away_enabled = get_bool('Away', 'ENABLED', False)
+        minutes = config.get('Away', 'MINUTES', fallback=str(away.DEFAULT_MINUTES)).strip()
+        if away.minutes_problem(minutes):
+            print(f"config.ini: [Away] MINUTES should be 1 to {away.MAX_MINUTES}; using {away.DEFAULT_MINUTES}")
+            minutes = away.DEFAULT_MINUTES
+        self.away_minutes = int(minutes)
+        mode = config.get('Away', 'MODE', fallback=away.MODE_AWAY).strip()
+        self.away_mode = mode if mode in away.MODES else away.MODE_AWAY
+        self.away_text = config.get('Away', 'TEXT', fallback=away.DEFAULT_TEXT).strip() or away.DEFAULT_TEXT
 
         # Load Google Sheets settings
         self.use_google_sheets = get_bool('GoogleSheets', 'USE_GOOGLE_SHEETS', False)
@@ -1366,6 +1382,7 @@ class DiscordRPCApp:
             "Save to database keeps it.",
             lambda on: self.save_settings(**{'Settings.LOOKUP_COVER_ART': on}), pady=(6, 0))
 
+        self.build_away_settings(form)
         if hotkeys.supported():
             self.build_hotkey_settings(form)
 
@@ -1442,6 +1459,140 @@ class DiscordRPCApp:
                                   command=self.reload_database), sticky="w")
         form.add(theme.hint_label(form.body, "Re-read the current source after editing your games."),
                  pady=(6, 0))
+
+    def build_away_settings(self, form):
+        """Away status: an on/off switch, how long until you're away, and what Discord shows then."""
+        form.add(theme.divider(form.body), pady=20)
+        self.away_var = self.add_setting_toggle(
+            form, "Away status", self.away_enabled,
+            "After a while without keyboard, mouse or controller input, your status says you're "
+            "away, and goes back the moment you return. Console games and anime never go away: "
+            "you don't touch the PC while you play or watch them.",
+            self.set_away_enabled, pady=(6, 12))
+
+        def setting_row(label, widget_maker):
+            row = tk.Frame(form.body, bg=theme.BG)
+            row.columnconfigure(0, weight=1)
+            tk.Label(row, text=label, bg=theme.BG, fg=theme.TEXT, font=theme.FONT_BODY).grid(
+                row=0, column=0, sticky="w")
+            widget = widget_maker(row)
+            problem = theme.hint_label(row, "")
+            problem.config(fg=theme.RED)
+            problem.grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 0))
+            problem.grid_remove()
+            form.add(row, pady=(0, 8))
+            return widget, problem
+
+        def text_box(width):
+            def make(row):
+                box, entry = theme.make_entry(row)
+                entry.config(width=width)
+                box.grid(row=0, column=1, sticky="e")
+                return entry
+            return make
+
+        self.away_minutes_entry, self.away_minutes_problem = setting_row("Away after (minutes)", text_box(6))
+        self.away_minutes_entry.insert(0, str(self.away_minutes))
+        self.away_mode_var = tk.StringVar(value=self.away_mode)
+
+        def mode_box(row):
+            combo = ttk.Combobox(row, state='readonly', font=theme.FONT_BODY, width=16,
+                                 values=away.MODES, textvariable=self.away_mode_var)
+            combo.grid(row=0, column=1, sticky="e")
+            return combo
+
+        setting_row("When you're away", mode_box)
+        self.away_text_entry, _ = setting_row("Away text", text_box(22))
+        self.away_text_entry.insert(0, self.away_text)
+        form.add(theme.hint_label(form.body, "Show Away keeps your game and pictures, puts the away "
+                                  "text in the state line and times how long you've been gone."),
+                 pady=(0, 0))
+        for entry, save in ((self.away_minutes_entry, self.save_away_minutes),
+                            (self.away_text_entry, self.save_away_text)):
+            entry.bind("<FocusOut>", lambda e, s=save: s(), add="+")
+            entry.bind("<Return>", lambda e, s=save: s(), add="+")
+        self.away_mode_var.trace_add("write", lambda *_: self.set_away_mode(self.away_mode_var.get()))
+
+    def set_away_enabled(self, enabled):
+        self.save_settings(**{'Away.ENABLED': enabled})
+        self.away_enabled = enabled
+        if not enabled and self.away_watch.away:
+            self.come_back()
+        self.log_message("Away status on" if enabled else "Away status off")
+
+    def save_away_minutes(self):
+        value = self.away_minutes_entry.get().strip()
+        problem = away.minutes_problem(value)
+        if problem:
+            self.away_minutes_problem.config(text=problem)
+            self.away_minutes_problem.grid()
+            return
+        self.away_minutes_problem.grid_remove()
+        if int(value) != self.away_minutes:
+            self.away_minutes = self.away_watch.minutes = int(value)
+            self.save_settings(**{'Away.MINUTES': self.away_minutes})
+
+    def save_away_text(self):
+        text = self.away_text_entry.get().strip()[:away.MAX_TEXT]
+        if not text:  # empty means the default, shown again in the box
+            text = away.DEFAULT_TEXT
+            self.away_text_entry.insert(0, text)
+        if text != self.away_text:
+            self.away_text = text
+            self.save_settings(**{'Away.TEXT': text})
+
+    def set_away_mode(self, mode):
+        if mode in away.MODES and mode != self.away_mode:
+            self.away_mode = mode
+            self.save_settings(**{'Away.MODE': mode})
+
+    def away_tick(self):
+        """Every few seconds: notice when you step away from the PC, and when you're back."""
+        try:
+            self.check_away()
+        finally:
+            self.root.after(AWAY_CHECK_MS, self.away_tick)
+
+    def away_eligible(self):
+        """Whether the status Discord shows can go away: it's set, and for something played on this PC."""
+        status = self.last_status
+        if not (self.away_enabled and self.connected and self.rpc and status and status.get('active')):
+            return False
+        session = status.get('session') or [None, None]
+        return played_on_pc(session[1] if len(session) > 1 else None)
+
+    def check_away(self):
+        if not self.away_enabled and not self.away_watch.away:
+            return  # don't poll the keyboard and controllers for nothing
+        change = self.away_watch.check(self.away_eligible())
+        if change == 'away':
+            self.go_away()
+        elif change == 'back':
+            self.come_back()
+
+    def go_away(self):
+        """Swap the status for the away one (or clear it). Your real status is kept to come back to."""
+        if self.away_mode == away.MODE_CLEAR:
+            ok = self.rpc.clear_presence()
+            what = "status cleared until you're back"
+        else:
+            kwargs = away.away_kwargs(self.last_status['kwargs'], self.away_text)
+            ok = self.rpc.update_presence(start_timestamp=self.away_watch.since, **kwargs)
+            what = "status shows you're away"
+        if ok:
+            self.log_message(f"Away: no input for {self.away_minutes}+ minutes; {what}")
+        elif self.rpc.is_connected():
+            # Stay "away" so this isn't retried every few seconds; coming back sends your status
+            self.log_message(f"ERROR: Could not set your away status: {self.rpc.last_error}")
+        else:
+            self.session_logger.stop("disconnect")
+            self.set_connected(False)  # the watchdog reconnects and sends your real status
+
+    def come_back(self):
+        """You're back (or Away status was turned off): send your real status again."""
+        self.away_watch.reset()
+        self.log_message("Welcome back")
+        self.resend_last_status()
 
     def add_setting_toggle(self, form, label, value, hint, on_change, pady=(6, 20)):
         """A labelled on/off switch; on_change(new value) runs whenever it's flipped."""
@@ -1686,6 +1837,7 @@ class DiscordRPCApp:
         self.disconnect_button.config(state=state)
         if not connected:
             self.applied = None
+            self.away_watch.reset()  # reconnecting sends your real status
         self.show_discord_user(self.rpc.user if (connected and self.rpc) else None)
         if connected:
             self.connection_status.config(text="Connected", fg=theme.GREEN)
@@ -2520,6 +2672,7 @@ That's it! Click "Load" to import your games from Google Sheets.
             self.applied = self.presence_fields()
             self.applied_countdown = countdown
             self.applied_episode = episode
+            self.away_watch.reset()
             self.session_logger.start(*session)
             self.log_message("Presence updated successfully")
             if game and self.rpc.name_accepted is False:
@@ -2683,6 +2836,7 @@ That's it! Click "Load" to import your games from Google Sheets.
         if self.rpc.update_presence(start_timestamp=start, end_timestamp=end, **status['kwargs']):
             self.applied = self.last_applied_fields
             self.applied_countdown = countdown
+            self.away_watch.reset()
             self.session_logger.start(*status['session'])
             self.log_message("Your status was set again")
             self.refresh_primary_button()
@@ -2731,6 +2885,7 @@ That's it! Click "Load" to import your games from Google Sheets.
             return False
         self.end_time = None
         self.applied_countdown = None
+        self.away_watch.reset()
         form = status.get('form') if isinstance(status.get('form'), dict) else {}
         if self.countdown_entry.get() == form.get('countdown'):  # the countdown is over, unless you typed a new one
             self.countdown_entry.delete(0, tk.END)
@@ -2817,6 +2972,7 @@ That's it! Click "Load" to import your games from Google Sheets.
             self.start_time = None
             self.end_time = None
             self.applied = None
+            self.away_watch.reset()
             self.log_message("Presence cleared")
             self.refresh_primary_button()
         else:
@@ -2908,6 +3064,8 @@ That's it! Click "Load" to import your games from Google Sheets.
         if not status or not status.get('active') or self.applied is None:
             return "No status set"
         kwargs = status['kwargs']
+        if self.away_watch.away:
+            return f"Away: {kwargs.get('name') or kwargs.get('details') or 'status'} on hold"
         return f"{kwargs.get('activity_type') or 'Playing'} {kwargs.get('name') or kwargs.get('details') or ''}".strip()
 
     def on_unmap(self, event):

@@ -45,6 +45,15 @@ CREDENTIALS_PATH = credentials.json
 # pause. 0 disables idle detection.
 IDLE_MINUTES = 15
 
+[Away]
+# Show you're away after this many minutes without keyboard, mouse or controller
+# input (PC games only), and set your status back when you return
+ENABLED = False
+MINUTES = 10
+# Show Away (keep the game, away text as the state) or Clear the status
+MODE = Show Away
+TEXT = Away from keyboard
+
 [Hotkeys]
 # Keys that work while another program has focus; leave a key empty to turn it off
 ENABLED = False

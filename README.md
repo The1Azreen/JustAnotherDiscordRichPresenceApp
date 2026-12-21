@@ -18,6 +18,7 @@ A Python application with a graphical user interface (GUI) that allows you to di
 - 🔁 **Auto-Reconnect**: If Discord quits or restarts, the app reconnects when it's back and sets your status again, keeping the elapsed time
 - 🕹️ **PC Game Detection**: Sets your status when a PC game starts (Discord's list of ~10,000 known games, plus your own) and puts your previous status back when it closes
 - 👾 **Emulator Detection**: Reads the window title of RetroArch, PCSX2, DuckStation, Dolphin, RPCS3, Cemu, Ryujinx, yuzu, Citra, melonDS, mGBA, PPSSPP and ~40 other emulators, and sets the game from your database on its console
+- 💤 **Away Status**: After a while without keyboard, mouse or controller input, your status says "Away from keyboard" (or is cleared) and goes back the moment you return. Console games and anime never go away
 - ⌨️ **Global Hotkeys**: Show or hide the window, set or clear your status, or switch to the next recent game from inside a game, without alt-tabbing
 - ⏳ **Countdown**: Show "1:29:59 left" instead of elapsed time, and choose what happens when it reaches 0: keep the status, switch to elapsed time, or clear it (a tray notification tells you when the window is hidden)
 - 🗔 **System Tray and Start with Windows**: Minimize to the tray and start at sign-in, so your status is set without opening the window. Right-click the tray icon and pick from **Recent games** (your last 5 statuses, with all their text, images and buttons) to switch status without opening the window
@@ -420,6 +421,18 @@ Turn on **Settings → Detect emulator games** (it works with or without PC dete
 
 Your last status is kept in the same folder, as `last_status.json`; delete it to start with an empty form. Set the `JADRPA_DATA_DIR` environment variable to use a different folder.
 
+### Away Status
+
+Turn on **Settings → Away status** to show friends when you've stepped away from a PC game.
+
+- After **Away after** minutes (10 by default) without keyboard, mouse or Xbox-style controller input, the app swaps your status for the away one. The game, details and pictures stay; the state line says your **Away text** ("Away from keyboard") and the timer counts how long you've been gone.
+- Set **When you're away** to **Clear the status** to hide your status instead.
+- Touch the keyboard, mouse or controller and your real status comes back within a few seconds, with its own timer where it left off. A countdown that ran out meanwhile does what it was set to do.
+- Games on a console (PlayStation, Xbox, Nintendo, Sega...) and anime never go away, because the PC sits untouched while you play or watch them. Only a status you've set counts: nothing happens while it's cleared.
+- Your saved and restored status is always the real one, never the away one.
+
+This is separate from the Stats tab's `IDLE_MINUTES`, which pauses play sessions in your playtime stats.
+
 ### Global Hotkeys
 
 Turn on **Settings → Global hotkeys** to use these while another program, like a game, has focus:
@@ -488,6 +501,7 @@ JustAnotherDiscordRichPresenceApp/
 │   ├── hotkeys.py          # Global hotkeys (Windows RegisterHotKey)
 │   ├── episodes.py         # Anime episode tracking and saved progress
 │   ├── covers.py           # Cover art lookup (Wikipedia, AniList)
+│   ├── away.py             # Away status after a while without input
 │   ├── autostart.py        # Start with Windows (per-user Run key)
 │   └── single_instance.py  # Keeps to one running copy; opening it again shows the window
 ├── build_exe.bat           # Builds dist\JustAnotherDRP.exe with PyInstaller
@@ -552,6 +566,15 @@ CREDENTIALS_PATH = credentials.json
 # or controller input (it resumes when you come back). Console games never
 # pause. 0 disables idle detection.
 IDLE_MINUTES = 15
+
+[Away]
+# Show you're away after this many minutes without keyboard, mouse or controller
+# input (PC games only), and set your status back when you return
+ENABLED = False
+MINUTES = 10
+# Show Away (keep the game, away text as the state) or Clear the status
+MODE = Show Away
+TEXT = Away from keyboard
 ```
 
 ## Troubleshooting
