@@ -14,7 +14,7 @@ import sys
 import threading
 import urllib.request
 import webbrowser
-from app import VERSION, app_state, autostart, away, backup, covers, database, emulator_detect, episodes, game_detect, hotkeys, pipeline, schedule, single_instance, stats, theme, updates
+from app import VERSION, app_state, autostart, away, backup, covers, database, emulator_detect, episodes, game_detect, hotkeys, pipeline, playtime, schedule, single_instance, stats, theme, updates
 from app import tray as tray_module
 from app.database import GameDatabase
 from app.discord_rpc import (DiscordRPC, ACTIVITY_TYPES, STATUS_DISPLAY_TYPES, MAX_BUTTON_LABEL, make_buttons,
@@ -223,6 +223,11 @@ class DiscordRPCApp:
         self.update_found = None      # updates.latest_release() of a newer version, once found
         self.update_checking = False
         self.auto_backup = False      # a backup in the backups folder once a week
+        self.show_playtime = False    # add "42h played" to the status
+        self.playtime_place = playtime.PLACES[0]
+        self.playtime_cache = {}      # (game, console) -> (label or None, time looked up)
+        self.playtime_sent = None     # the playtime label Discord was last sent
+        self.playtime_tables_at = 0   # when the Stats tables were last brought up to date for it
         self.backup_running = False
         self.restart_after_close = False  # set by a restore: main() starts the app again
         self.keep_timer = False
@@ -381,6 +386,9 @@ class DiscordRPCApp:
         self.schedule_enabled = get_bool('Schedule', 'ENABLED', False)
         self.check_updates = get_bool('Updates', 'CHECK', True)
         self.auto_backup = get_bool('Backup', 'AUTO', False)
+        self.show_playtime = get_bool('Settings', 'SHOW_PLAYTIME', False)
+        place = config.get('Settings', 'PLAYTIME_PLACE', fallback=playtime.PLACES[0]).strip()
+        self.playtime_place = place if place in playtime.PLACES else playtime.PLACES[0]
         self.update_notified = config.get('Updates', 'NOTIFIED', fallback='').strip()
         minutes = config.get('Away', 'MINUTES', fallback=str(away.DEFAULT_MINUTES)).strip()
         if away.minutes_problem(minutes):
@@ -1299,6 +1307,10 @@ class DiscordRPCApp:
             self.log_message("Session resumed")
         if self.current_tab == "Stats":
             self.refresh_stats()
+        try:
+            self.refresh_playtime()
+        except Exception as e:  # stats trouble mustn't stop the heartbeat
+            self.log_message(f"WARNING: Couldn't update your playtime: {e}")
         self.root.after(HEARTBEAT_SECONDS * 1000, self.session_heartbeat)
 
     def compact_history(self):
@@ -1624,6 +1636,7 @@ class DiscordRPCApp:
             form, "Keep timer when switching games", self.keep_timer,
             "Your elapsed time won't reset when you apply a different game.",
             lambda on: self.save_settings(**{'Settings.KEEP_TIMER_ON_SWITCH': on}))
+        self.build_playtime_settings(form)
         self.detect_games_var = self.add_setting_toggle(
             form, "Detect PC games", self.detect_games,
             "Sets your status when a PC game starts, using Discord's list of known games (plus a "
@@ -1859,6 +1872,90 @@ class DiscordRPCApp:
         self.away_watch.reset()
         self.log_message("Welcome back")
         self.resend_last_status()
+
+    # ------------------------------------------------------------ playtime on the status
+
+    PLAYTIME_CACHE_SECONDS = 60
+
+    def build_playtime_settings(self, form):
+        self.show_playtime_var = self.add_setting_toggle(
+            form, "Show playtime on your status", self.show_playtime,
+            "Adds your total time on the game, e.g. \"42h played\" (\"watched\" for anime), from your "
+            "Stats. Shown from the first full hour and kept up to date while you play.",
+            self.set_show_playtime, pady=(6, 8))
+        row = tk.Frame(form.body, bg=theme.BG)
+        row.columnconfigure(0, weight=1)
+        tk.Label(row, text="Show it on the", bg=theme.BG, fg=theme.TEXT, font=theme.FONT_BODY).grid(
+            row=0, column=0, sticky="w")
+        self.playtime_place_var = tk.StringVar(value=self.playtime_place)
+        ttk.Combobox(row, state='readonly', font=theme.FONT_BODY, width=17, values=playtime.PLACES,
+                     textvariable=self.playtime_place_var).grid(row=0, column=1, sticky="e")
+        form.add(row, pady=(0, 20))
+        self.playtime_place_var.trace_add("write", lambda *_: self.set_playtime_place(self.playtime_place_var.get()))
+
+    def set_show_playtime(self, enabled):
+        self.save_settings(**{'Settings.SHOW_PLAYTIME': enabled})
+        self.show_playtime = enabled
+        self.log_message("Playtime on your status on" if enabled else "Playtime on your status off")
+        self.update_preview()
+        self.refresh_playtime(force=True)
+
+    def set_playtime_place(self, place):
+        if place in playtime.PLACES and place != self.playtime_place:
+            self.playtime_place = place
+            self.save_settings(**{'Settings.PLAYTIME_PLACE': place})
+            self.update_preview()
+            self.refresh_playtime(force=True)
+
+    def playtime_label(self, game, console=None):
+        """"42h played" for a game (cached for a minute), or None when off, under an hour or unknown."""
+        game = (game or "").strip()
+        if not self.show_playtime or not game or not self.session_logger.enabled:
+            return None
+        key = (game, console or None)
+        cached = self.playtime_cache.get(key)
+        if cached and time.time() - cached[1] < self.PLAYTIME_CACHE_SECONDS:
+            return cached[0]
+        try:
+            if time.time() - self.playtime_tables_at >= self.PLAYTIME_CACHE_SECONDS:
+                pipeline.run(self.session_logger.db_path, current_run=self.session_logger.run_id)
+                self.playtime_tables_at = time.time()
+            seconds = stats.game_seconds(game, console, self.session_logger.db_path)
+        except Exception as e:
+            print(f"Could not read playtime for {game}: {e}")
+            seconds = 0
+        text = playtime.label(seconds, stats.is_anime(console))
+        self.playtime_cache[key] = (text, time.time())
+        return text
+
+    def with_playtime(self, kwargs, session):
+        """The status to send: kwargs with the playtime added, when that's turned on."""
+        session = list(session or [None, None]) + [None, None]
+        return playtime.decorate(kwargs, self.playtime_label(session[0], session[1]), self.playtime_place)
+
+    def refresh_playtime(self, force=False):
+        """Once a minute: when the playtime of the game on Discord has gone up an hour, send it again."""
+        status = self.last_status
+        if not (self.connected and self.rpc and status and status.get('active') and self.applied is not None):
+            return
+        if self.away_watch.away:
+            return  # the away status is showing; coming back sends the playtime
+        if not force and not self.show_playtime:
+            return
+        self.playtime_cache.clear()
+        self.playtime_tables_at = 0  # look again, with the minute just played
+        label = self.playtime_label(*status['session'])
+        if label == self.playtime_sent and not force:
+            return
+        start, end = (None, self.end_time) if self.end_time else (self.start_time, None)
+        if self.rpc.update_presence(start_timestamp=start, end_timestamp=end,
+                                    **self.with_playtime(status['kwargs'], status['session'])):
+            if label != self.playtime_sent and label:
+                self.log_message(f"Status updated: {label}")
+            self.playtime_sent = label
+        elif not self.rpc.is_connected():
+            self.session_logger.stop("disconnect")
+            self.set_connected(False)
 
     # ------------------------------------------------------------ backup and restore
 
@@ -2596,6 +2693,9 @@ class DiscordRPCApp:
 
         party = self.party_size()
         state_text = self.state_entry.get().strip()
+        if self.show_playtime and self.playtime_place == playtime.PLACES[0]:
+            state_text = playtime.decorate({'state': state_text}, self.playtime_label(
+                title, self.console_combo.get().strip() or None), playtime.PLACES[0])['state'] or ""
         if party:
             state_text = f"{state_text} ({party[0]} of {party[1]})".strip()
         details_text = self.details_entry.get().strip()
@@ -3324,13 +3424,15 @@ That's it! Click "Load" to import your games from Google Sheets.
             self.end_time = int(time.time() + countdown * 60)
 
         kwargs = self.presence_kwargs()
+        session = (game or kwargs.get('large_text') or kwargs.get('details'),
+                   self.console_combo.get().strip() or None)
         start, end = (None, self.end_time) if countdown else (self.start_time, None)
+        sent = self.with_playtime(kwargs, session)
         success = self.send_to_discord(
-            lambda: self.rpc.update_presence(start_timestamp=start, end_timestamp=end, **kwargs))
+            lambda: self.rpc.update_presence(start_timestamp=start, end_timestamp=end, **sent))
 
         if success:
-            session = (game or kwargs.get('large_text') or kwargs.get('details'),
-                       self.console_combo.get().strip() or None)
+            self.playtime_sent = self.playtime_label(*session)
             # A detected game's status is only for this run: don't restore it next start
             self.remember_status(kwargs, session, persist=not self.applying_detected)
             self.applied = self.presence_fields()
@@ -3497,7 +3599,9 @@ That's it! Click "Load" to import your games from Google Sheets.
         else:
             self.end_time = None
         start, end = (None, self.end_time) if countdown else (self.start_time, None)
-        if self.rpc.update_presence(start_timestamp=start, end_timestamp=end, **status['kwargs']):
+        if self.rpc.update_presence(start_timestamp=start, end_timestamp=end,
+                                    **self.with_playtime(status['kwargs'], status['session'])):
+            self.playtime_sent = self.playtime_label(*status['session'])
             self.applied = self.last_applied_fields
             self.applied_countdown = countdown
             self.away_watch.reset()
@@ -3543,7 +3647,8 @@ That's it! Click "Load" to import your games from Google Sheets.
         unchanged = self.presence_fields() == baseline
         if not self.start_time:
             self.start_time = int(time.time())
-        if not self.rpc.update_presence(start_timestamp=self.start_time, **status['kwargs']):
+        if not self.rpc.update_presence(start_timestamp=self.start_time,
+                                        **self.with_playtime(status['kwargs'], status['session'])):
             if self.rpc.is_connected():
                 self.log_message(f"ERROR: Could not switch to elapsed time: {self.rpc.last_error}")
             return False

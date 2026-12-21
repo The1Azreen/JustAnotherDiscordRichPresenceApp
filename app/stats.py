@@ -369,3 +369,20 @@ def review_text(review):
         lines.append(f"📺 {format_duration(anime['total'])} of anime across {anime['titles']} "
                      f"title{'s' if anime['titles'] != 1 else ''}, most of all {anime['top'][0][0]}")
     return "\n".join(lines)
+
+
+def game_seconds(game, console=None, db_path=None):
+    """All the time logged for one game (on one console, or with none), from the derived tables."""
+    conn = session_log.connect(db_path)
+    try:
+        if not _tables(conn):
+            return 0
+        if console:
+            row = conn.execute("SELECT SUM(seconds) FROM daily_playtime WHERE game = ? AND console = ?",
+                               (game, console)).fetchone()
+        else:
+            row = conn.execute("SELECT SUM(seconds) FROM daily_playtime "
+                               "WHERE game = ? AND (console IS NULL OR console = '')", (game,)).fetchone()
+    finally:
+        conn.close()
+    return row[0] or 0

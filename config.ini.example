@@ -15,6 +15,11 @@ KEEP_TIMER_ON_SWITCH = False
 # Hide the window to the system tray when you minimize it
 MINIMIZE_TO_TRAY = False
 
+# Add your total playtime for the game to your status ("42h played"), on the
+# State line, Large image hover or Small image hover
+SHOW_PLAYTIME = False
+PLAYTIME_PLACE = State line
+
 # Set your status automatically while a PC game is running
 DETECT_GAMES = False
 

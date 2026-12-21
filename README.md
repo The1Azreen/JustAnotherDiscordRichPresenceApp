@@ -27,6 +27,7 @@ A Python application with a graphical user interface (GUI) that allows you to di
 - 🗔 **System Tray and Start with Windows**: Minimize to the tray and start at sign-in, so your status is set without opening the window. Right-click the tray icon and pick from **Recent games** (your last 5 statuses, with all their text, images and buttons) to switch status without opening the window
 - ✅ **Field Checks**: Text Discord would reject (too short or long, links without http(s), half-filled buttons) is marked in red before you apply
 - 📊 **Playtime Stats**: Sessions are logged automatically; the Stats tab shows playtime trends, top games and recent sessions
+- ⏲️ **Playtime on Your Status**: "Palace 4 · 74h played": your total time on the game, from your Stats, on the state line or an image's hover text
 - 🔥 **Streaks and Year in Review**: Your current and longest run of days played, and a wrapped-style look back at any year, with a summary to paste into Discord
 - 🎨 **Console Themes**: The UI recolours itself for PlayStation, Xbox, Nintendo, Sega, SNK, Bandai or NEC when you switch console
 - 📺 **Anime by Decade**: Anime series, films and OVAs from the 1960s to the 2020s, shown as "Watching", with an anime theme
@@ -389,6 +390,14 @@ Open the **Stats** tab to see total playtime, session counts, a playtime chart, 
 
 <p align="center"><img src="docs/screenshots/stats.png" alt="Stats tab showing 26 hours played over the last 30 days, with a playtime-per-day chart" width="280"></p>
 
+### Playtime on Your Status
+
+Turn on **Settings → Show playtime on your status** to add your total time on the game to what friends see, e.g. `Palace 4 · 74h played` (`watched` for anime). **Show it on the** picks where: the **State line** (the default, after any state text), or the hover text of the **Large image** or **Small image** (the large one when there's no small image).
+
+- It's the game's total from your Stats, on the console you picked, and it's shown from the first full hour, in whole hours, so your status changes at most once an hour. While you play, it goes up by itself.
+- Only what's sent to Discord gets it: the form, your favourites and recent games keep your own text. The preview card shows it on the state line too.
+- Text too long to fit with it is shortened (Discord allows 128 characters).
+
 ### Streaks and Year in Review
 
 Under the totals, **Current streak** counts the days in a row you've played (a day counts with at least a minute logged) and **Longest streak** shows your best run ever, with its dates. A streak that reached yesterday is still going: play today to keep it.
@@ -597,6 +606,11 @@ KEEP_TIMER_ON_SWITCH = False
 
 # Hide the window to the system tray when you minimize it
 MINIMIZE_TO_TRAY = False
+
+# Add your total playtime for the game to your status ("42h played"), on the
+# State line, Large image hover or Small image hover
+SHOW_PLAYTIME = False
+PLAYTIME_PLACE = State line
 
 # Set your status automatically while a PC game is running
 DETECT_GAMES = False
