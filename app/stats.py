@@ -194,3 +194,178 @@ def export_csv(out_dir, period, db_path=None, today=None):
             if os.path.exists(tmp):
                 os.remove(tmp)
     return paths
+
+
+# ------------------------------------------------------------ streaks and year in review
+
+STREAK_MIN_SECONDS = 60  # a day counts towards a streak with at least this much playtime
+WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August",
+          "September", "October", "November", "December")
+
+
+def is_anime(console):
+    """Anime sheets ("Anime 1990s"...): the same rule as theme.is_anime, without needing Tk."""
+    return (console or "").strip().lower().startswith("anime")
+
+
+def _tables(conn):
+    return conn.execute("SELECT COUNT(*) FROM sqlite_master "
+                        "WHERE name IN ('sessions', 'daily_playtime')").fetchone()[0] == 2
+
+
+def _daily_rows(db_path):
+    """Every (day as date, game, console, seconds) row of daily_playtime."""
+    conn = session_log.connect(db_path)
+    try:
+        if not _tables(conn):
+            return [], []
+        daily = conn.execute("SELECT day, game, console, seconds FROM daily_playtime").fetchall()
+        sessions = conn.execute('SELECT start, seconds, game, console FROM sessions').fetchall()
+    finally:
+        conn.close()
+    return [(date.fromisoformat(d), g, c, s) for d, g, c, s in daily], sessions
+
+
+def runs(days):
+    """Runs of consecutive dates in `days`, as (first, last), oldest first."""
+    result = []
+    for day in sorted(set(days)):
+        if result and day - result[-1][1] == timedelta(days=1):
+            result[-1] = (result[-1][0], day)
+        else:
+            result.append((day, day))
+    return result
+
+
+def streaks(days, today):
+    """Your play streaks from the dates you played.
+
+    {'current': days, 'current_start': date or None, 'current_end': date or None,
+     'longest': days, 'longest_start': date or None, 'longest_end': date or None}.
+    A streak that reached yesterday is still current: today isn't over yet.
+    """
+    all_runs = runs(d for d in days if d <= today)
+    current, current_start, current_end = 0, None, None
+    if all_runs and all_runs[-1][1] >= today - timedelta(days=1):
+        current_start, current_end = all_runs[-1]
+        current = (current_end - current_start).days + 1
+    longest = max(all_runs, key=lambda r: ((r[1] - r[0]).days, r[1]), default=None)
+    return {'current': current, 'current_start': current_start, 'current_end': current_end,
+            'longest': (longest[1] - longest[0]).days + 1 if longest else 0,
+            'longest_start': longest[0] if longest else None,
+            'longest_end': longest[1] if longest else None}
+
+
+def played_days(daily, year=None):
+    """Dates with at least STREAK_MIN_SECONDS of playtime, optionally only in one year."""
+    totals = {}
+    for day, _game, _console, seconds in daily:
+        if year is None or day.year == year:
+            totals[day] = totals.get(day, 0) + seconds
+    return {day for day, seconds in totals.items() if seconds >= STREAK_MIN_SECONDS}
+
+
+def streak_summary(db_path=None, today=None):
+    daily, _ = _daily_rows(db_path)
+    return streaks(played_days(daily), today or date.today())
+
+
+def review_years(db_path=None, today=None):
+    """Years with any playtime, newest first; this year first even before you've played in it."""
+    daily, _ = _daily_rows(db_path)
+    years = {day.year for day, *_ in daily}
+    years.add((today or date.today()).year)
+    return sorted(years, reverse=True)
+
+
+def year_review(year, db_path=None, today=None):
+    """Everything the Year in review window shows for one year, as plain Python data.
+
+    Totals, days, months, weekdays, streaks and the longest session count all
+    you logged, as the Stats tab does. Top games, new games and the top console
+    leave anime out; anime has its own part.
+    """
+    today = today or date.today()
+    daily, sessions = _daily_rows(db_path)
+    rows = [r for r in daily if r[0].year == year]
+    year_sessions = [s for s in sessions if datetime.fromtimestamp(s[0]).year == year]
+
+    by_day, by_month, by_weekday = {}, [0] * 12, [0] * 7
+    games, anime, consoles = {}, {}, {}
+    for day, game, console, seconds in rows:
+        by_day[day] = by_day.get(day, 0) + seconds
+        by_month[day.month - 1] += seconds
+        by_weekday[day.weekday()] += seconds
+        if is_anime(console):
+            anime[game] = anime.get(game, 0) + seconds
+        else:
+            games[(game, console)] = games.get((game, console), 0) + seconds
+            if console:
+                consoles[console] = consoles.get(console, 0) + seconds
+
+    first_played = {}
+    for day, game, console, seconds in daily:
+        if not is_anime(console) and seconds > 0 and (game not in first_played or day < first_played[game]):
+            first_played[game] = day
+    new_games = sorted(g for g, day in first_played.items() if day.year == year)
+
+    days_so_far = ((today - date(year, 1, 1)).days + 1 if year == today.year
+                   else (date(year + 1, 1, 1) - date(year, 1, 1)).days)
+    longest = max(year_sessions, key=lambda s: s[1], default=None)
+    total = sum(by_day.values())
+    best_month = max(range(12), key=lambda m: by_month[m]) if total else None
+    best_weekday = max(range(7), key=lambda d: by_weekday[d]) if total else None
+    biggest_day = max(by_day.items(), key=lambda item: item[1], default=None)
+    return {
+        'year': year,
+        'total': total,
+        'sessions': len(year_sessions),
+        'days_played': len(played_days(rows)),
+        'days_in_year': max(0, days_so_far),
+        'months': by_month,
+        'busiest_month': (MONTHS[best_month], by_month[best_month]) if best_month is not None else None,
+        'weekday': (WEEKDAYS[best_weekday], by_weekday[best_weekday]) if best_weekday is not None else None,
+        'biggest_day': biggest_day,
+        'longest_session': ({'game': longest[2], 'console': longest[3], 'seconds': longest[1],
+                             'day': datetime.fromtimestamp(longest[0]).date()} if longest else None),
+        'streak': streaks(played_days(rows), date(year, 12, 31)),
+        'top_games': sorted(((g, c, s) for (g, c), s in games.items()), key=lambda r: -r[2]),
+        'games_count': len({g for g, _ in games}),
+        'new_games': new_games,
+        'top_console': max(consoles.items(), key=lambda item: item[1], default=None),
+        'anime': {'total': sum(anime.values()), 'titles': len(anime),
+                  'top': sorted(anime.items(), key=lambda item: -item[1])},
+    }
+
+
+def review_text(review):
+    """The year as a few lines of text to paste into a chat."""
+    year = review['year']
+    if not review['total']:
+        return f"My {year}: nothing played yet."
+    lines = [f"My {year} in games",
+             f"⏱ {format_duration(review['total'])} over {review['days_played']} days and "
+             f"{review['sessions']} sessions"]
+    if review['top_games']:
+        top = " · ".join(f"{n}. {g} {format_duration(s)}" for n, (g, _c, s) in enumerate(review['top_games'][:3], 1))
+        lines.append(f"🏆 {top}")
+    extras = []
+    if review['games_count']:
+        extras.append(f"🎮 {review['games_count']} games, {len(review['new_games'])} new")
+    if review['top_console']:
+        extras.append(f"most on {review['top_console'][0]}")
+    if extras:
+        lines.append(", ".join(extras))
+    if review['busiest_month']:
+        lines.append(f"📅 Busiest month {review['busiest_month'][0]}, favourite day {review['weekday'][0]}")
+    if review['streak']['longest'] > 1:
+        lines.append(f"🔥 Longest streak {review['streak']['longest']} days")
+    if review['longest_session']:
+        session = review['longest_session']
+        lines.append(f"⌛ Longest session {format_duration(session['seconds'])} of {session['game']}")
+    if review['anime']['titles']:
+        anime = review['anime']
+        lines.append(f"📺 {format_duration(anime['total'])} of anime across {anime['titles']} "
+                     f"title{'s' if anime['titles'] != 1 else ''}, most of all {anime['top'][0][0]}")
+    return "\n".join(lines)

@@ -27,6 +27,7 @@ A Python application with a graphical user interface (GUI) that allows you to di
 - 🗔 **System Tray and Start with Windows**: Minimize to the tray and start at sign-in, so your status is set without opening the window. Right-click the tray icon and pick from **Recent games** (your last 5 statuses, with all their text, images and buttons) to switch status without opening the window
 - ✅ **Field Checks**: Text Discord would reject (too short or long, links without http(s), half-filled buttons) is marked in red before you apply
 - 📊 **Playtime Stats**: Sessions are logged automatically; the Stats tab shows playtime trends, top games and recent sessions
+- 🔥 **Streaks and Year in Review**: Your current and longest run of days played, and a wrapped-style look back at any year, with a summary to paste into Discord
 - 🎨 **Console Themes**: The UI recolours itself for PlayStation, Xbox, Nintendo, Sega, SNK, Bandai or NEC when you switch console
 - 📺 **Anime by Decade**: Anime series, films and OVAs from the 1960s to the 2020s, shown as "Watching", with an anime theme
 - ⭐ **Favourites**: Save statuses under your own names (several per game, e.g. "Okami speedrun"), load them from the Presence tab, or set one from the tray in one click
@@ -387,6 +388,19 @@ Every time you update your presence, the app starts logging a play session for t
 Open the **Stats** tab to see total playtime, session counts, a playtime chart, your top games and your recent sessions, for the last 7 days, the last 30 days, this month or all time.
 
 <p align="center"><img src="docs/screenshots/stats.png" alt="Stats tab showing 26 hours played over the last 30 days, with a playtime-per-day chart" width="280"></p>
+
+### Streaks and Year in Review
+
+Under the totals, **Current streak** counts the days in a row you've played (a day counts with at least a minute logged) and **Longest streak** shows your best run ever, with its dates. A streak that reached yesterday is still going: play today to keep it.
+
+Click **★ Your <year> in review** for a look back at a year (pick another from the box at the top):
+
+- Hours played, on how many days and in how many sessions, and how many games (and how many were new to you that year)
+- Your longest streak, longest session, biggest day, busiest month, favourite day of the week and most played console
+- Playtime per month, your top games and the games you started that year
+- Anime on its own: hours watched, titles and the most watched
+
+**Copy summary** puts it on the clipboard as a few lines of text to paste into Discord. Totals, days and streaks count everything logged, as the Stats tab does; top games, new games and the top console leave anime out.
 
 Click **Export CSV** at the bottom of the Stats tab to save the selected period as two spreadsheet files in a folder you choose:
 

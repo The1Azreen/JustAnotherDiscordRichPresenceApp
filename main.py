@@ -21,7 +21,7 @@ from app.discord_rpc import (DiscordRPC, ACTIVITY_TYPES, STATUS_DISPLAY_TYPES, M
                          text_problem, link_problem, button_problems)
 from app.session_log import SessionLogger, HEARTBEAT_SECONDS, seconds_since_any_input
 import time
-from datetime import datetime
+from datetime import date, datetime
 
 try:
     # Decodes JPG cover art for the preview; without it the preview shows initials
@@ -103,6 +103,90 @@ COUNTDOWN_ACTIONS = (COUNTDOWN_KEEP, COUNTDOWN_ELAPSED, COUNTDOWN_CLEAR)
 # preview reads these from the bundled assets/badges/ folder instead of downloading them.
 BADGE_URL = "https://raw.githubusercontent.com/The1Azreen/JustAnotherDiscordRichPresenceApp/main/assets/badges/"
 BADGE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "badges")
+
+
+def days_text(days):
+    return f"{days} day{'s' if days != 1 else ''}"
+
+
+def short_date(day, today):
+    """E.g. "Mon 14 Dec", with the year when it isn't this year."""
+    return f"{day:%a} {day.day} {day:%b}" + (f" {day.year}" if day.year != today.year else "")
+
+
+def long_date(day):
+    return f"{day:%A} {day.day} {day:%B}"
+
+
+def date_range_text(first, last, today):
+    """E.g. "12 Mar to 25 Mar", or one date for a one-day streak."""
+    def text(day):
+        return f"{day.day} {day:%b}" + (f" {day.year}" if day.year != today.year else "")
+    return text(first) if first == last else f"{text(first)} to {text(last)}"
+
+
+def draw_columns(c, buckets, hover=None):
+    """Column chart of playtime per bucket (axis label, seconds, tooltip) on canvas c.
+
+    Returns (left, slot width) for working out which column the mouse is over, or None.
+    """
+    c.delete("all")
+    width, height = c.winfo_width(), int(c.cget("height"))
+    if width < 50 or not buckets or not any(s for _, s, _ in buckets):
+        c.create_text(width / 2, height / 2, text="Nothing to chart yet", fill=theme.TEXT_MUTED,
+                      font=theme.FONT_SMALL)
+        return None
+
+    left, top, bottom = 34, 18, height - 22
+    peak_hours = max(s for _, s, _ in buckets) / 3600
+    step = next((n for n in (0.5, 1, 2, 4, 5, 10, 20, 25, 50, 100) if peak_hours / n <= 3), 200)
+    ticks = max(1, -int(-peak_hours // step))
+    scale_max = ticks * step * 3600
+
+    # Recessive hairline grid with hour labels
+    for i in range(ticks + 1):
+        y = bottom - (bottom - top) * i / ticks
+        c.create_line(left, y, width, y, fill=theme.DIVIDER)
+        c.create_text(left - 6, y, text=f"{step * i:g}h", anchor="e", fill=theme.TEXT_MUTED,
+                      font=theme.FONT_SMALL)
+
+    n = len(buckets)
+    slot = (width - left) / n
+    bar = max(2, min(24, slot - 2))
+    label_every = 1 if n <= 12 else 5
+    peak_index = max(range(n), key=lambda i: buckets[i][1])
+    for i, (axis_label, seconds, _) in enumerate(buckets):
+        cx = left + slot * i + slot / 2
+        x1, x2 = cx - bar / 2, cx + bar / 2
+        if seconds > 0:
+            # Rounded data-end, square at the baseline
+            y = bottom - (bottom - top) * seconds / scale_max
+            fill = theme.BLURPLE_HOVER if i == hover else theme.BLURPLE
+            radius = min(4, bar / 2)
+            if bottom - y > radius * 2:
+                theme.round_rect(c, x1, y, x2, bottom, radius, fill=fill)
+                c.create_rectangle(x1, y + radius, x2, bottom, fill=fill, outline="")
+            else:
+                c.create_rectangle(x1, min(y, bottom - 1), x2, bottom, fill=fill, outline="")
+            if i == peak_index and hover is None:
+                c.create_text(cx, y - 4, text=stats.format_duration(seconds), anchor="s",
+                              fill=theme.TEXT, font=theme.FONT_SMALL)
+        if i % label_every == 0 or (i == n - 1 and (n - 1) % label_every >= 3):
+            c.create_text(cx, bottom + 4, text=axis_label, anchor="n", fill=theme.TEXT_MUTED,
+                          font=theme.FONT_SMALL)
+
+    if hover is not None:
+        _, seconds, tooltip = buckets[hover]
+        text = f"{tooltip}  {stats.format_duration(seconds) if seconds else 'no play'}"
+        cx = left + slot * hover + slot / 2
+        item = c.create_text(0, 0, text=text, anchor="n", fill=theme.TEXT_STRONG, font=theme.FONT_BODY)
+        x1, _, x2, _ = c.bbox(item)
+        half = (x2 - x1) / 2
+        c.coords(item, min(max(cx, left + half + 8), width - half - 8), 0)
+        x1, y1, x2, y2 = c.bbox(item)
+        box = c.create_rectangle(x1 - 8, y1, x2 + 8, y2, fill=theme.BG_TERTIARY, outline="")
+        c.tag_raise(item, box)
+    return left, slot
 
 
 class DiscordRPCApp:
@@ -1109,7 +1193,20 @@ class DiscordRPCApp:
             value = tk.Label(tile, bg=theme.CARD, fg=theme.TEXT_STRONG, font=theme.FONT_TITLE, anchor="w")
             value.pack(anchor="w", pady=(8, 0))
             self.stat_values[name] = value
-        form.add(tiles, pady=(0, 24))
+        form.add(tiles, pady=(0, 8))
+
+        # Streaks are about every day you've played, whatever the period
+        streak_row = tk.Frame(form.body, bg=theme.BG)
+        self.streak_values = {}
+        for i, name in enumerate(("Current streak", "Longest streak")):
+            streak_row.columnconfigure(i, weight=1, uniform="streaks")
+            tile, value, note = self.stat_tile(streak_row, name)
+            tile.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 8, 0))
+            self.streak_values[name] = (value, note)
+        form.add(streak_row, pady=(0, 12))
+        self.review_button = theme.FlatButton(form.body, text=f"★ Your {date.today().year} in review",
+                                              variant="secondary", command=lambda: self.show_year_review())
+        form.add(self.review_button, sticky="w", pady=(0, 24))
 
         self.chart_title = theme.section_label(form.body, "Playtime per day")
         form.add(self.chart_title, pady=(0, 8))
@@ -1236,6 +1333,7 @@ class DiscordRPCApp:
         self.stat_values["Sessions"].config(text=str(summary["session_count"]))
         self.stat_values["Avg session"].config(text=stats.format_duration(summary["avg_session"]))
 
+        self.show_streaks()
         self.chart_title.config(text="PLAYTIME PER MONTH" if self.stats_period == "All time"
                                 else "PLAYTIME PER DAY")
         self.chart_buckets = summary["buckets"]
@@ -1244,67 +1342,7 @@ class DiscordRPCApp:
         self.fill_recent(summary["recent"])
 
     def draw_chart(self, hover=None):
-        """Column chart of playtime per bucket, drawn on a canvas."""
-        c = self.chart
-        c.delete("all")
-        width, height = c.winfo_width(), int(c.cget("height"))
-        buckets = self.chart_buckets
-        if width < 50 or not buckets or not any(s for _, s, _ in buckets):
-            self.chart_geometry = None
-            c.create_text(width / 2, height / 2, text="Nothing to chart yet", fill=theme.TEXT_MUTED,
-                          font=theme.FONT_SMALL)
-            return
-
-        left, top, bottom = 34, 18, height - 22
-        peak_hours = max(s for _, s, _ in buckets) / 3600
-        step = next((n for n in (0.5, 1, 2, 4, 5, 10, 20, 25, 50, 100) if peak_hours / n <= 3), 200)
-        ticks = max(1, -int(-peak_hours // step))
-        scale_max = ticks * step * 3600
-
-        # Recessive hairline grid with hour labels
-        for i in range(ticks + 1):
-            y = bottom - (bottom - top) * i / ticks
-            c.create_line(left, y, width, y, fill=theme.DIVIDER)
-            c.create_text(left - 6, y, text=f"{step * i:g}h", anchor="e", fill=theme.TEXT_MUTED,
-                          font=theme.FONT_SMALL)
-
-        n = len(buckets)
-        slot = (width - left) / n
-        bar = max(2, min(24, slot - 2))
-        label_every = 1 if n <= 12 else 5
-        peak_index = max(range(n), key=lambda i: buckets[i][1])
-        self.chart_geometry = (left, slot)
-        for i, (axis_label, seconds, _) in enumerate(buckets):
-            cx = left + slot * i + slot / 2
-            x1, x2 = cx - bar / 2, cx + bar / 2
-            if seconds > 0:
-                # Rounded data-end, square at the baseline
-                y = bottom - (bottom - top) * seconds / scale_max
-                fill = theme.BLURPLE_HOVER if i == hover else theme.BLURPLE
-                radius = min(4, bar / 2)
-                if bottom - y > radius * 2:
-                    theme.round_rect(c, x1, y, x2, bottom, radius, fill=fill)
-                    c.create_rectangle(x1, y + radius, x2, bottom, fill=fill, outline="")
-                else:
-                    c.create_rectangle(x1, min(y, bottom - 1), x2, bottom, fill=fill, outline="")
-                if i == peak_index and hover is None:
-                    c.create_text(cx, y - 4, text=stats.format_duration(seconds), anchor="s",
-                                  fill=theme.TEXT, font=theme.FONT_SMALL)
-            if i % label_every == 0 or (i == n - 1 and (n - 1) % label_every >= 3):
-                c.create_text(cx, bottom + 4, text=axis_label, anchor="n", fill=theme.TEXT_MUTED,
-                              font=theme.FONT_SMALL)
-
-        if hover is not None:
-            _, seconds, tooltip = buckets[hover]
-            text = f"{tooltip}  {stats.format_duration(seconds) if seconds else 'no play'}"
-            cx = left + slot * hover + slot / 2
-            item = c.create_text(0, 0, text=text, anchor="n", fill=theme.TEXT_STRONG, font=theme.FONT_BODY)
-            x1, _, x2, _ = c.bbox(item)
-            half = (x2 - x1) / 2
-            c.coords(item, min(max(cx, left + half + 8), width - half - 8), 0)
-            x1, y1, x2, y2 = c.bbox(item)
-            box = c.create_rectangle(x1 - 8, y1, x2 + 8, y2, fill=theme.BG_TERTIARY, outline="")
-            c.tag_raise(item, box)
+        self.chart_geometry = draw_columns(self.chart, self.chart_buckets, hover)
 
     def on_chart_hover(self, event):
         if not self.chart_geometry:
@@ -1313,21 +1351,22 @@ class DiscordRPCApp:
         index = int((event.x - left) // slot)
         self.draw_chart(hover=index if 0 <= index < len(self.chart_buckets) else None)
 
-    def fill_top_games(self, games):
+    def fill_top_games(self, games, frame=None, empty="No games played in this period."):
         """Ranked list of the most played games with proportional bars."""
-        for child in self.top_games_frame.winfo_children():
+        frame = frame or self.top_games_frame
+        for child in frame.winfo_children():
             child.destroy()
         if not games:
-            theme.hint_label(self.top_games_frame, "No games played in this period.").grid(sticky="w")
+            theme.hint_label(frame, empty).grid(sticky="w")
             return
         peak = games[0][2] or 1
         for row, (game, console, seconds) in enumerate(games):
             name = theme.ellipsize(game, 30) + (f"  ·  {console}" if console else "")
-            tk.Label(self.top_games_frame, text=name, bg=theme.BG, fg=theme.TEXT, anchor="w",
+            tk.Label(frame, text=name, bg=theme.BG, fg=theme.TEXT, anchor="w",
                      font=theme.FONT_BODY).grid(row=row * 2, column=0, sticky="w")
-            tk.Label(self.top_games_frame, text=stats.format_duration(seconds), bg=theme.BG,
+            tk.Label(frame, text=stats.format_duration(seconds), bg=theme.BG,
                      fg=theme.TEXT_STRONG, font=theme.FONT_BODY).grid(row=row * 2, column=1, sticky="e")
-            track = tk.Canvas(self.top_games_frame, height=6, bg=theme.BG, highlightthickness=0)
+            track = tk.Canvas(frame, height=6, bg=theme.BG, highlightthickness=0)
             track.grid(row=row * 2 + 1, column=0, columnspan=2, sticky="ew", pady=(2, 10))
             track.bind("<Configure>", lambda e, t=track, f=seconds / peak: self.draw_track(t, f))
 
@@ -1337,6 +1376,198 @@ class DiscordRPCApp:
         width = canvas.winfo_width()
         theme.round_rect(canvas, 0, 0, width, 6, 3, fill=theme.BG_TERTIARY)
         theme.round_rect(canvas, 0, 0, max(6, width * fraction), 6, 3, fill=theme.BLURPLE)
+
+    @staticmethod
+    def stat_tile(parent, name):
+        """A card with a small heading, a big value and a note under it: (tile, value, note)."""
+        tile = tk.Frame(parent, bg=theme.CARD, padx=12, pady=10)
+        theme.section_label(tile, name, bg=theme.CARD).pack(anchor="w")
+        value = tk.Label(tile, bg=theme.CARD, fg=theme.TEXT_STRONG, font=theme.FONT_TITLE, anchor="w")
+        value.pack(anchor="w", pady=(8, 0))
+        note = tk.Label(tile, bg=theme.CARD, fg=theme.TEXT_MUTED, font=theme.FONT_SMALL, anchor="w",
+                        justify="left", wraplength=200)
+        note.pack(anchor="w", pady=(4, 0))
+        return tile, value, note
+
+    def show_streaks(self):
+        """Days in a row with playtime: the run you're on and your best ever."""
+        today = date.today()
+        try:
+            streak = stats.streak_summary(self.session_logger.db_path, today)
+        except Exception as e:
+            self.log_message(f"ERROR: Failed to work out your streaks - {e}")
+            return
+        value, note = self.streak_values["Current streak"]
+        value.config(text=days_text(streak['current']))
+        if not streak['current']:
+            note.config(text="Play today to start one")
+        elif streak['current_end'] < today:
+            note.config(text="Play today to keep it going")
+        else:
+            note.config(text=f"Since {short_date(streak['current_start'], today)}")
+        value, note = self.streak_values["Longest streak"]
+        value.config(text=days_text(streak['longest']))
+        note.config(text=date_range_text(streak['longest_start'], streak['longest_end'], today)
+                    if streak['longest'] else "")
+
+    def show_year_review(self, year=None):
+        """Open (or bring back) the Year in review window, on a year (this year by default)."""
+        window = getattr(self, "review_window", None)
+        if window is not None and window.winfo_exists():
+            window.deiconify()
+            window.lift()
+            if year is not None:
+                self.review_year_var.set(str(year))
+            return
+        window = self.review_window = tk.Toplevel(self.root)
+        window.title("Year in review")
+        window.geometry("540x760")
+        window.configure(bg=theme.BG)
+        theme.apply_dark_title_bar(window)
+
+        bar = tk.Frame(window, bg=theme.BG)
+        bar.pack(side=tk.BOTTOM, fill=tk.X, padx=16, pady=12)
+        theme.FlatButton(bar, text="Close", command=window.destroy).pack(side=tk.RIGHT)
+        self.review_copy_button = theme.FlatButton(bar, text="Copy summary", variant="secondary",
+                                                   command=lambda: self.copy_year_review())
+        self.review_copy_button.pack(side=tk.RIGHT, padx=(0, 8))
+
+        page = theme.ScrollFrame(window)
+        page.pack(fill=tk.BOTH, expand=True)
+        page.inner.configure(padx=24, pady=20)
+        page.inner.columnconfigure(0, weight=1)
+        top = tk.Frame(page.inner, bg=theme.BG)
+        top.columnconfigure(0, weight=1)
+        top.grid(row=0, column=0, sticky="ew", pady=(0, 16))
+        tk.Label(top, text="Year in review", bg=theme.BG, fg=theme.BORDER, font=theme.FONT_TITLE).grid(
+            row=0, column=0, sticky="w")
+        try:
+            years = stats.review_years(self.session_logger.db_path)
+        except Exception as e:
+            self.log_message(f"ERROR: Failed to load stats - {e}")
+            years = [date.today().year]
+        self.review_year_var = tk.StringVar(value=str(year or years[0]))
+        ttk.Combobox(top, state='readonly', font=theme.FONT_BODY, width=6, values=[str(y) for y in years],
+                     textvariable=self.review_year_var).grid(row=0, column=1, sticky="e")
+        self.review_body = tk.Frame(page.inner, bg=theme.BG)
+        self.review_body.columnconfigure(0, weight=1)
+        self.review_body.grid(row=1, column=0, sticky="ew")
+        self.review_year_var.trace_add("write", lambda *_: self.fill_year_review())
+        self.fill_year_review()
+
+    def fill_year_review(self):
+        """Show the chosen year in the Year in review window."""
+        year = int(self.review_year_var.get())
+        try:
+            pipeline.run(self.session_logger.db_path, current_run=self.session_logger.run_id)
+            review = stats.year_review(year, self.session_logger.db_path)
+        except Exception as e:
+            self.log_message(f"ERROR: Failed to load stats - {e}")
+            return
+        self.review = review
+        body = self.review_body
+        for child in body.winfo_children():
+            child.destroy()
+        form = theme.Form(body)
+        today = date.today()
+        if not review['total']:
+            form.add(theme.hint_label(body, f"Nothing logged in {year} yet. Set your presence for a game "
+                                            "and it counts towards your year."))
+            return
+
+        form.add(tk.Label(body, text=f"{stats.format_duration(review['total'])} played", bg=theme.BG,
+                          fg=theme.TEXT_STRONG, font=theme.FONT_TITLE, anchor="w"))
+        games = review['games_count']
+        sub = (f"On {review['days_played']} of {review['days_in_year']} days, in {review['sessions']} "
+               f"session{'s' if review['sessions'] != 1 else ''}")
+        if games:
+            sub += f", across {games} game{'s' if games != 1 else ''} ({len(review['new_games'])} new)"
+        form.add(theme.hint_label(body, sub + "."), pady=(6, 16))
+
+        tiles = tk.Frame(body, bg=theme.BG)
+        cards = []
+        streak = review['streak']
+        if streak['longest']:
+            cards.append(("Longest streak", days_text(streak['longest']),
+                          date_range_text(streak['longest_start'], streak['longest_end'], today)))
+        session = review['longest_session']
+        if session:
+            cards.append(("Longest session", stats.format_duration(session['seconds']),
+                          f"{theme.ellipsize(session['game'], 26)}, {short_date(session['day'], today)}"))
+        if review['biggest_day']:
+            day, seconds = review['biggest_day']
+            cards.append(("Biggest day", stats.format_duration(seconds), long_date(day)))
+        if review['busiest_month']:
+            month, seconds = review['busiest_month']
+            cards.append(("Busiest month", month, stats.format_duration(seconds)))
+        if review['weekday']:
+            weekday, seconds = review['weekday']
+            cards.append(("Favourite day", weekday, f"{stats.format_duration(seconds)} in all"))
+        if review['top_console']:
+            console, seconds = review['top_console']
+            cards.append(("Top console", theme.ellipsize(console, 16), stats.format_duration(seconds)))
+        for n, (name, value_text, note_text) in enumerate(cards):
+            tiles.columnconfigure(n % 2, weight=1, uniform="review")
+            tile, value, note = self.stat_tile(tiles, name)
+            value.config(text=value_text)
+            note.config(text=note_text)
+            tile.grid(row=n // 2, column=n % 2, sticky="nsew", padx=(0 if n % 2 == 0 else 8, 0), pady=(0, 8))
+        form.add(tiles, pady=(0, 16))
+
+        form.add(theme.section_label(body, "Playtime per month"), pady=(0, 8))
+        chart = tk.Canvas(body, height=150, bg=theme.BG, highlightthickness=0)
+        buckets = [(stats.MONTHS[m][:3], seconds, f"{stats.MONTHS[m]} {year}")
+                   for m, seconds in enumerate(review['months'])]
+        geometry = {}
+
+        def draw(hover=None):
+            geometry['value'] = draw_columns(chart, buckets, hover)
+
+        def on_hover(event):
+            if geometry.get('value'):
+                left, slot = geometry['value']
+                index = int((event.x - left) // slot)
+                draw(index if 0 <= index < len(buckets) else None)
+
+        chart.bind("<Configure>", lambda e: draw())
+        chart.bind("<Motion>", on_hover)
+        chart.bind("<Leave>", lambda e: draw())
+        form.add(chart, pady=(0, 20))
+
+        if review['top_games']:
+            form.add(theme.section_label(body, "Top games"), pady=(0, 8))
+            ranking = tk.Frame(body, bg=theme.BG)
+            ranking.columnconfigure(0, weight=1)
+            self.fill_top_games(review['top_games'][:5], ranking)
+            form.add(ranking, pady=(0, 12))
+        if review['new_games']:
+            names = review['new_games']
+            shown = ", ".join(names[:12]) + (f" and {len(names) - 12} more" if len(names) > 12 else "")
+            form.add(theme.section_label(body, f"New this year ({len(names)})"), pady=(0, 6))
+            form.add(theme.hint_label(body, shown), pady=(0, 20))
+
+        anime = review['anime']
+        if anime['titles']:
+            form.add(theme.section_label(body, "Anime"), pady=(0, 6))
+            form.add(theme.hint_label(body, f"{stats.format_duration(anime['total'])} watched across "
+                                            f"{anime['titles']} title{'s' if anime['titles'] != 1 else ''}."),
+                     pady=(0, 8))
+            ranking = tk.Frame(body, bg=theme.BG)
+            ranking.columnconfigure(0, weight=1)
+            self.fill_top_games([(title, None, seconds) for title, seconds in anime['top'][:3]], ranking)
+            form.add(ranking, pady=(0, 12))
+
+    def copy_year_review(self):
+        """Put the year's summary on the clipboard, to paste into Discord."""
+        review = getattr(self, "review", None)
+        if review is None:
+            return
+        self.root.clipboard_clear()
+        self.root.clipboard_append(stats.review_text(review))
+        self.review_copy_button.config(text="Copied!")
+        self.root.after(1500, lambda: self.review_copy_button.winfo_exists()
+                        and self.review_copy_button.config(text="Copy summary"))
+        self.log_message(f"Copied your {review['year']} in review")
 
     def fill_recent(self, sessions):
         """Latest sessions in this period, newest first."""
