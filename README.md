@@ -25,6 +25,7 @@ A Python application with a graphical user interface (GUI) that allows you to di
 - 📊 **Playtime Stats**: Sessions are logged automatically; the Stats tab shows playtime trends, top games and recent sessions
 - 🎨 **Console Themes**: The UI recolours itself for PlayStation, Xbox, Nintendo, Sega, SNK, Bandai or NEC when you switch console
 - 📺 **Anime by Decade**: Anime series, films and OVAs from the 1960s to the 2020s, shown as "Watching", with an anime theme
+- 🖼️ **Cover Art Lookup**: Finds a missing cover on Wikipedia (games) or AniList (anime, with its episode count), from a button on the Images tab or automatically when you pick the title
 - 🔢 **Episode Tracking**: "Episode 7 of 26" as your anime's state line, your place kept for each title, and Next episode in the tray or on a hotkey, restarting the timer
 
 ## Screenshots
@@ -215,6 +216,16 @@ Optional columns (leave them out, or leave cells empty, if you don't need them):
 ### Anime by Decade
 
 Sheets named `Anime <decade>` (for example `Anime 1990s`) hold anime TV series, films and OVAs instead of games. When the database has any, a **Games / Anime** switch appears above the Console box on the Presence tab. **Anime** lists the decades in that box (labelled Decade), renames the Game box to Title, and switches the UI to the anime colours. The rows use the same columns as games, with `Activity` set to `Watching`, so Discord shows "Watching Cowboy Bebop". Anime sessions never pause for idle, because you don't touch the PC during an episode. Their small image is a decade badge from `assets/badges/anime-<decade>.png`.
+
+### Cover Art Lookup
+
+For a title with no Large Image, click **Find cover art** on the Images tab, or turn on **Settings → Look up missing cover art** to do it when you pick the title (or a detected game) without one.
+
+- Games: the cover from the game's English Wikipedia article (its infobox image), the same `upload.wikimedia.org` links most of the database uses. Only an article whose title matches is used, so a different game with a similar name isn't picked.
+- Anime: the cover from AniList, which also fills in the episode total when it's empty. A title like `Cyborg 009 (film)` prefers the film over the series.
+- The cover goes into the Large image field (and the title into its hover text, if empty). If that title is already your status and nothing else changed, the status is updated with the cover straight away. **Save to database** keeps it in your sheet.
+- Only the title is sent. Each title is looked up once: results are kept in `cover_art.json` in your user data folder, and a title with no cover is tried again after 30 days (or whenever you click the button).
+- Wikipedia limits how fast it's asked. If it's busy, the Images tab says so; try again in a minute.
 
 ### Episode Tracking
 
@@ -464,6 +475,7 @@ JustAnotherDiscordRichPresenceApp/
 │   ├── tray.py             # System tray icon
 │   ├── hotkeys.py          # Global hotkeys (Windows RegisterHotKey)
 │   ├── episodes.py         # Anime episode tracking and saved progress
+│   ├── covers.py           # Cover art lookup (Wikipedia, AniList)
 │   ├── autostart.py        # Start with Windows (per-user Run key)
 │   └── single_instance.py  # Keeps to one running copy; opening it again shows the window
 ├── build_exe.bat           # Builds dist\JustAnotherDRP.exe with PyInstaller

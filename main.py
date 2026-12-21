@@ -12,7 +12,7 @@ import os
 import sys
 import threading
 import urllib.request
-from app import app_state, autostart, database, emulator_detect, episodes, game_detect, hotkeys, pipeline, single_instance, stats, theme
+from app import app_state, autostart, covers, database, emulator_detect, episodes, game_detect, hotkeys, pipeline, single_instance, stats, theme
 from app import tray as tray_module
 from app.database import GameDatabase
 from app.discord_rpc import (DiscordRPC, ACTIVITY_TYPES, STATUS_DISPLAY_TYPES, MAX_BUTTON_LABEL, make_buttons,
@@ -31,6 +31,7 @@ except ImportError:
 TAB_NAMES = ("Presence", "Images", "Buttons", "Stats", "Settings", "Log")
 DEFAULT_LOCAL_DB = "games_database.xlsx"
 WATCHDOG_MS = 10_000  # how often to check the Discord connection, and retry when it's gone
+COVER_DELAY_MS = 1000  # wait this long after a title is picked before looking up its cover
 DETECT_MS = 15_000    # how often to look for a running PC game
 APP_ICON = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "app.ico")
 MAX_COUNTDOWN_MINUTES = 7 * 24 * 60
@@ -144,6 +145,11 @@ class DiscordRPCApp:
         self.episode_progress = episodes.Progress()  # anime: the episode you're on, per title
         self.episode_loading = False  # filling the episode boxes from saved progress, not from you
         self.applied_episode = None   # (title, episode) last sent, so a new episode restarts the timer
+        self.lookup_covers = False    # look up cover art when a title without one is picked
+        self.cover_finder = covers.Finder()
+        self.cover_cache = covers.Cache()
+        self.cover_job = None         # after() id of a waiting automatic lookup
+        self.cover_request = 0        # bumped for each lookup, so a late answer for another title is dropped
         self.ui_queue = queue.Queue()  # work handed to the Tk thread by other threads
         self.closing = False
         self.last_status = None       # what was last sent to Discord (see remember_status)
@@ -247,6 +253,7 @@ class DiscordRPCApp:
         self.detect_emulators = get_bool('Settings', 'DETECT_EMULATORS', False)
         self.minimize_to_tray = get_bool('Settings', 'MINIMIZE_TO_TRAY', False)
         self.hotkeys_enabled = get_bool('Hotkeys', 'ENABLED', False)
+        self.lookup_covers = get_bool('Settings', 'LOOKUP_COVER_ART', False)
         for action in hotkeys.DEFAULTS:
             self.hotkey_bindings[action] = config.get('Hotkeys', action, fallback=hotkeys.DEFAULTS[action]).strip()
         self.local_db_path = config.get('Settings', 'LOCAL_DATABASE', fallback='').strip() or DEFAULT_LOCAL_DB
@@ -747,6 +754,92 @@ class DiscordRPCApp:
         self.log_message(message)
         self.tray.notify(message)
 
+    # ------------------------------------------------------------ cover art lookup
+
+    def schedule_cover_lookup(self):
+        """With the setting on, look up a cover for the title in the form if it has none.
+
+        Waits a moment, so going through titles with the arrow keys asks only once.
+        """
+        if self.cover_job is not None:
+            self.root.after_cancel(self.cover_job)
+            self.cover_job = None
+        enabled = getattr(self, "lookup_covers_var", None)  # Settings is built after Presence
+        if (enabled is not None and enabled.get() and self.game_combo.get().strip()
+                and not self.large_image_entry.get().strip()):
+            self.cover_job = self.root.after(COVER_DELAY_MS, lambda: self.find_cover_art(automatic=True))
+
+    def find_cover_art(self, automatic=False):
+        """Look up the cover for the title in the form, off the UI thread.
+
+        Clicking the button asks again even after nothing was found before; the
+        automatic lookup goes by the cache.
+        """
+        self.cover_job = None
+        title, console = self.game_combo.get().strip(), self.console_combo.get().strip()
+        if not title:
+            if not automatic:
+                self.cover_hint.config(text="Pick or type a title first.")
+            return
+        known, found = self.cover_cache.get(console, title)
+        if known and (found or automatic):
+            self.on_cover_found(title, console, found, automatic, None)
+            return
+        self.cover_request += 1
+        request = self.cover_request
+        anime = theme.is_anime(console)
+        if not automatic:
+            self.find_cover_button.config(state=tk.DISABLED)
+            self.cover_hint.config(text=f"Looking up {title}...")
+
+        def lookup():
+            try:
+                result, problem = self.cover_finder.find(title, anime=anime), None
+            except covers.LookupFailed as e:
+                result, problem = None, str(e)
+            except Exception as e:  # an answer in a shape we don't expect
+                result, problem = None, f"{type(e).__name__}: {e}"
+            self.post(self.on_cover_lookup_done, request, title, console, result, automatic, problem)
+        threading.Thread(target=lookup, daemon=True).start()
+
+    def on_cover_lookup_done(self, request, title, console, found, automatic, problem):
+        if problem is None:
+            self.cover_cache.put(console, title, found)
+        if request != self.cover_request:
+            return  # another lookup has started since
+        self.find_cover_button.config(state=tk.NORMAL)
+        self.on_cover_found(title, console, found, automatic, problem)
+
+    def on_cover_found(self, title, console, found, automatic, problem):
+        """Fill the cover in, if the form still shows that title without one."""
+        if problem:
+            self.cover_hint.config(text=f"Couldn't look up cover art: {problem}")
+            self.log_message(f"WARNING: Couldn't look up cover art for {title}: {problem}")
+            return
+        if not found:
+            self.cover_hint.config(text=f"No cover art found for {title}.")
+            if not automatic:
+                self.log_message(f"No cover art found for {title}")
+            return
+        if (self.game_combo.get().strip(), self.console_combo.get().strip()) != (title, console):
+            return  # you've moved on to another title
+        if automatic and self.large_image_entry.get().strip():
+            return  # you've put an image in meanwhile
+        # Showing this title with nothing else changed: send the cover straight away
+        resend = (self.connected and self.applied is not None and self.applied[0] == title
+                  and self.presence_fields() == self.applied)
+        self.large_image_entry.delete(0, tk.END)
+        self.large_image_entry.insert(0, found['image'])
+        if not self.large_text_entry.get().strip() and len(title) >= 2:
+            self.large_text_entry.insert(0, title)
+        if found.get('episodes') and self.is_anime_form() and not self.episodes_total_var.get().strip():
+            self.episodes_total_var.set(str(found['episodes']))
+        where = found.get('source') or "the web"
+        self.cover_hint.config(text=f"Cover art from {where}. Save to database keeps it.")
+        self.log_message(f"Cover art for {title} from {where}")
+        if resend:
+            self.update_presence(quiet=True)
+
     def build_preview_card(self, parent):
         """Window mimicking the 'Playing' activity on a Discord profile."""
         window = theme.Window(parent, "Playing")
@@ -799,6 +892,12 @@ class DiscordRPCApp:
                  pady=(0, 20))
         self.large_image_entry = self.add_field(form, "Large image (URL or asset key)",
                                                 reset_key='Large Image')
+        self.find_cover_button = theme.FlatButton(form.body, text="Find cover art", variant="secondary",
+                                                  padx=10, pady=4, command=lambda: self.find_cover_art())
+        form.add(self.find_cover_button, sticky="w", pady=(0, 6))
+        self.cover_hint = theme.hint_label(form.body, "Looks up the game on Wikipedia, or the anime on "
+                                                      "AniList (with its episode count). Only the title is sent.")
+        form.add(self.cover_hint, pady=(0, 16))
         self.large_text_entry = self.add_field(form, "Large image text",
                                                "Shown when hovering over the large image.",
                                                reset_key='Large Image Text', check=text_problem)
@@ -1165,7 +1264,13 @@ class DiscordRPCApp:
             "Reads the window title of emulators (RetroArch, PCSX2, DuckStation, Dolphin, RPCS3, Cemu, "
             "Ryujinx, yuzu, Citra, melonDS, mGBA, PPSSPP, Flycast, xemu, Xenia and more) and sets "
             "the game from your database, on its console. Games not in your database aren't detected.",
-            self.set_detect_emulators, pady=(6, 0))
+            self.set_detect_emulators)
+        self.lookup_covers_var = self.add_setting_toggle(
+            form, "Look up missing cover art", self.lookup_covers,
+            "When you pick a title with no large image, finds its cover on Wikipedia (games) or "
+            "AniList (anime, with the episode count) and fills it in. Only the title is sent. "
+            "Save to database keeps it.",
+            lambda on: self.save_settings(**{'Settings.LOOKUP_COVER_ART': on}), pady=(6, 0))
 
         if hotkeys.supported():
             self.build_hotkey_settings(form)
@@ -2214,6 +2319,7 @@ That's it! Click "Load" to import your games from Google Sheets.
             self.load_episode_progress()
 
             self.log_message(f"Loaded: {game_title}")
+            self.schedule_cover_lookup()
     
     def database_values(self):
         """The form as database columns (everything that has a column; not party, timer or countdown)."""
@@ -2848,6 +2954,7 @@ That's it! Click "Load" to import your games from Google Sheets.
         if self.loaded_game:  # the game is in your database: use its text and images
             for entry, key, _ in self.reset_buttons:
                 self.reset_field(entry, key)
+            self.schedule_cover_lookup()
         else:  # only in Discord's list: its name and icon
             icon = game_detect.icon_url(game)
             if icon:
