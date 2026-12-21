@@ -37,7 +37,7 @@ A Python application with a graphical user interface (GUI) that allows you to di
 
 ## Screenshots
 
-The UI is a retro desktop styled after [the1azreen.neocities.org](https://the1azreen.neocities.org/): bordered windows with title bars, bevelled buttons and a taskbar. Six tabs hold everything: Presence, Images, Buttons, Stats, Settings and Log. The colours follow the console you pick: PlayStation, Xbox, Nintendo, Sega, SNK, Bandai or NEC. Anime has a theme of its own.
+The UI is a retro desktop styled after [the1azreen.neocities.org](https://the1azreen.neocities.org/): bordered windows with title bars, bevelled buttons and a taskbar. Six tabs hold everything: Presence, Images, Buttons, Stats, Settings and Log. The Presence tab shows a live preview of your status, your favourites and the game picker. The colours follow the console you pick: PlayStation, Xbox, Nintendo, Sega, SNK, Bandai or NEC. Anime has a theme of its own.
 
 <table>
   <tr>
@@ -388,7 +388,7 @@ Every time you update your presence, the app starts logging a play session for t
 
 Open the **Stats** tab to see total playtime, session counts, a playtime chart, your top games and your recent sessions, for the last 7 days, the last 30 days, this month or all time.
 
-<p align="center"><img src="docs/screenshots/stats.png" alt="Stats tab showing 26 hours played over the last 30 days, with a playtime-per-day chart" width="280"></p>
+<p align="center"><img src="docs/screenshots/stats.png" alt="Stats tab showing 60 hours played over the last 30 days, a current and longest streak, and a playtime-per-day chart" width="280"></p>
 
 ### Playtime on Your Status
 
@@ -408,6 +408,8 @@ Click **★ Your <year> in review** for a look back at a year (pick another from
 - Your longest streak, longest session, biggest day, busiest month, favourite day of the week and most played console
 - Playtime per month, your top games and the games you started that year
 - Anime on its own: hours watched, titles and the most watched
+
+<p align="center"><img src="docs/screenshots/year-review.png" alt="Year in review window showing 618 hours played in 2026, the longest streak, longest session, biggest day, busiest month, favourite day, top console and a playtime-per-month chart" width="280"></p>
 
 **Copy summary** puts it on the clipboard as a few lines of text to paste into Discord. Totals, days and streaks count everything logged, as the Stats tab does; top games, new games and the top console leave anime out.
 
