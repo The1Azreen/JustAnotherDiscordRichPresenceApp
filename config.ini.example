@@ -59,6 +59,13 @@ TEXT = Away from keyboard
 # schedule.json in your user data folder and set up in Settings)
 ENABLED = False
 
+[Updates]
+# Look for a newer release on GitHub at startup and once a day (nothing is
+# downloaded or installed until you choose to)
+CHECK = True
+# The version you were last told about (set by the app)
+NOTIFIED =
+
 [Hotkeys]
 # Keys that work while another program has focus; leave a key empty to turn it off
 ENABLED = False

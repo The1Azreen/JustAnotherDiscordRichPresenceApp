@@ -20,6 +20,7 @@ A Python application with a graphical user interface (GUI) that allows you to di
 - 👾 **Emulator Detection**: Reads the window title of RetroArch, PCSX2, DuckStation, Dolphin, RPCS3, Cemu, Ryujinx, yuzu, Citra, melonDS, mGBA, PPSSPP and ~40 other emulators, and sets the game from your database on its console
 - 💤 **Away Status**: After a while without keyboard, mouse or controller input, your status says "Away from keyboard" (or is cleared) and goes back the moment you return. Console games and anime never go away
 - ⏰ **Scheduled Statuses**: Set a favourite or clear your status at a time of day, every day, on weekdays, weekends or one day of the week
+- 🔔 **Update Checker**: Tells you when a newer release is on GitHub, and opens its download page if you want it
 - ⌨️ **Global Hotkeys**: Show or hide the window, set or clear your status, or switch to the next recent game from inside a game, without alt-tabbing
 - ⏳ **Countdown**: Show "1:29:59 left" instead of elapsed time, and choose what happens when it reaches 0: keep the status, switch to elapsed time, or clear it (a tray notification tells you when the window is hidden)
 - 🗔 **System Tray and Start with Windows**: Minimize to the tray and start at sign-in, so your status is set without opening the window. Right-click the tray icon and pick from **Recent games** (your last 5 statuses, with all their text, images and buttons) to switch status without opening the window
@@ -445,6 +446,20 @@ Turn on **Settings → Scheduled statuses** to change your status at set times, 
 
 The entries are kept in `schedule.json` in your user data folder.
 
+### Update Checker
+
+**Settings → Check for updates** (on by default) asks GitHub for this repo's latest Release 20 seconds after startup and once a day. When it's newer than the version you're running (shown in Settings), an **Update available** button appears at the top of the window, the Log says so, and a notification appears if the window is hidden in the tray (once per version). Click the button to read what's new and open the Release page to download it. **Check now** asks straight away.
+
+- Nothing is downloaded or installed by the app. Replace `JustAnotherDRP.exe` with the new one; your `config.ini`, database and user data folder stay as they are.
+- Only an anonymous request for the latest Release is sent to GitHub.
+- Drafts, pre-releases and tags that aren't version numbers are ignored.
+
+**Publishing an update** (for whoever maintains the repo):
+
+1. Bump `VERSION` in `app/__init__.py` (e.g. `1.0.0` to `1.1.0`) and commit.
+2. Run `build_exe.bat`.
+3. On GitHub, create a Release with the tag `v1.1.0`, describe what's new, and attach `dist\JustAnotherDRP.exe`.
+
 ### Global Hotkeys
 
 Turn on **Settings → Global hotkeys** to use these while another program, like a game, has focus:
@@ -515,6 +530,7 @@ JustAnotherDiscordRichPresenceApp/
 │   ├── covers.py           # Cover art lookup (Wikipedia, AniList)
 │   ├── away.py             # Away status after a while without input
 │   ├── schedule.py         # Scheduled statuses (times, days, saved entries)
+│   ├── updates.py          # Update checker (GitHub Releases)
 │   ├── autostart.py        # Start with Windows (per-user Run key)
 │   └── single_instance.py  # Keeps to one running copy; opening it again shows the window
 ├── build_exe.bat           # Builds dist\JustAnotherDRP.exe with PyInstaller
@@ -593,6 +609,13 @@ TEXT = Away from keyboard
 # Set favourites or clear your status at times of day (the times are kept in
 # schedule.json in your user data folder and set up in Settings)
 ENABLED = False
+
+[Updates]
+# Look for a newer release on GitHub at startup and once a day (nothing is
+# downloaded or installed until you choose to)
+CHECK = True
+# The version you were last told about (set by the app)
+NOTIFIED =
 ```
 
 ## Troubleshooting

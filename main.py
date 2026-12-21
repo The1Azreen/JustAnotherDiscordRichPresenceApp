@@ -12,7 +12,8 @@ import os
 import sys
 import threading
 import urllib.request
-from app import app_state, autostart, away, covers, database, emulator_detect, episodes, game_detect, hotkeys, pipeline, schedule, single_instance, stats, theme
+import webbrowser
+from app import VERSION, app_state, autostart, away, covers, database, emulator_detect, episodes, game_detect, hotkeys, pipeline, schedule, single_instance, stats, theme, updates
 from app import tray as tray_module
 from app.database import GameDatabase
 from app.discord_rpc import (DiscordRPC, ACTIVITY_TYPES, STATUS_DISPLAY_TYPES, MAX_BUTTON_LABEL, make_buttons,
@@ -35,6 +36,8 @@ COVER_DELAY_MS = 1000  # wait this long after a title is picked before looking u
 DETECT_MS = 15_000    # how often to look for a running PC game
 AWAY_CHECK_MS = 5_000  # how often to check whether you've stepped away (or come back)
 SCHEDULE_CHECK_MS = 15_000  # how often to look for a scheduled status that has come due
+UPDATE_FIRST_MS = 20_000          # look for a new version this long after startup...
+UPDATE_EVERY_MS = 24 * 3600_000   # ...and then once a day
 APP_ICON = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "app.ico")
 MAX_COUNTDOWN_MINUTES = 7 * 24 * 60
 PREVIEW_FETCH_DELAY_MS = 600  # download a preview image once the link hasn't changed for this long
@@ -128,6 +131,10 @@ class DiscordRPCApp:
         self.schedule_entries = schedule.load()  # [{'time', 'days', 'action'}], by time
         self.schedule_checked = datetime.now()   # entries due after this haven't run yet
         self.schedule_pending = None  # a due entry waiting for Discord, or for a detected game to close
+        self.check_updates = True     # look for a newer release on GitHub
+        self.update_notified = ''     # version a notification was last shown for, so it's shown once
+        self.update_found = None      # updates.latest_release() of a newer version, once found
+        self.update_checking = False
         self.keep_timer = False
         self.auto_connect = False
         self.local_db_path = DEFAULT_LOCAL_DB
@@ -228,6 +235,7 @@ class DiscordRPCApp:
         self.root.after(DETECT_MS, self.detection_tick)
         self.root.after(AWAY_CHECK_MS, self.away_tick)
         self.root.after(SCHEDULE_CHECK_MS, self.schedule_tick)
+        self.root.after(UPDATE_FIRST_MS, self.update_tick)
 
         # Auto-connect if enabled; the watchdog keeps retrying until Discord is up
         if self.auto_connect and self.client_id:
@@ -280,6 +288,8 @@ class DiscordRPCApp:
             self.idle_minutes = 15
         self.away_enabled = get_bool('Away', 'ENABLED', False)
         self.schedule_enabled = get_bool('Schedule', 'ENABLED', False)
+        self.check_updates = get_bool('Updates', 'CHECK', True)
+        self.update_notified = config.get('Updates', 'NOTIFIED', fallback='').strip()
         minutes = config.get('Away', 'MINUTES', fallback=str(away.DEFAULT_MINUTES)).strip()
         if away.minutes_problem(minutes):
             print(f"config.ini: [Away] MINUTES should be 1 to {away.MAX_MINUTES}; using {away.DEFAULT_MINUTES}")
@@ -389,12 +399,17 @@ class DiscordRPCApp:
                                           fg=theme.TEXT_MUTED, font=theme.FONT_SMALL)
         self.connection_status.grid(row=1, column=1, sticky="nw")
 
+        # Shown once a newer version is found (see on_update_checked)
+        self.update_button = theme.FlatButton(header, text="Update available", variant="primary", padx=8, pady=0,
+                                              font=theme.FONT_SMALL, command=lambda: self.offer_update())
+        self.update_button.grid(row=1, column=1, sticky="e", padx=(0, 6))
+        self.update_button.grid_remove()
         theme.FlatButton(header, text="?", variant="ghost", padx=10, pady=2,
                          font=theme.FONT_TITLE,
-                         command=self.show_google_sheets_help).grid(row=0, column=2, rowspan=2)
+                         command=self.show_google_sheets_help).grid(row=0, column=3, rowspan=2)
         theme.FlatButton(header, text="⚙", variant="ghost", padx=8, pady=2,
                          font=(theme.SYMBOL, 14),
-                         command=lambda: self.show_tab("Settings")).grid(row=0, column=3, rowspan=2, padx=(4, 0))
+                         command=lambda: self.show_tab("Settings")).grid(row=0, column=4, rowspan=2, padx=(4, 0))
 
     def draw_avatar(self, initial=None):
         """Round avatar with a status dot: the Discord user's picture once known."""
@@ -1469,6 +1484,8 @@ class DiscordRPCApp:
         form.add(theme.hint_label(form.body, "Re-read the current source after editing your games."),
                  pady=(6, 0))
 
+        self.build_update_settings(form)
+
     def build_away_settings(self, form):
         """Away status: an on/off switch, how long until you're away, and what Discord shows then."""
         form.add(theme.divider(form.body), pady=20)
@@ -1602,6 +1619,100 @@ class DiscordRPCApp:
         self.away_watch.reset()
         self.log_message("Welcome back")
         self.resend_last_status()
+
+    # ------------------------------------------------------------ updates
+
+    def build_update_settings(self, form):
+        """The running version, the update check switch and a Check now button."""
+        form.add(theme.divider(form.body), pady=20)
+        self.check_updates_var = self.add_setting_toggle(
+            form, "Check for updates", self.check_updates,
+            "Looks for a newer release of the app on GitHub at startup and once a day, and lets you "
+            "know. Nothing is downloaded or installed until you choose to.",
+            self.set_check_updates, pady=(6, 12))
+        row = tk.Frame(form.body, bg=theme.BG)
+        row.columnconfigure(0, weight=1)
+        self.update_status = tk.Label(row, text=f"Version {VERSION}", bg=theme.BG, fg=theme.TEXT,
+                                      font=theme.FONT_BODY, anchor="w", justify="left", wraplength=300)
+        self.update_status.grid(row=0, column=0, sticky="w")
+        self.check_now_button = theme.FlatButton(row, text="Check now", variant="secondary", padx=10, pady=4,
+                                                 command=lambda: self.check_for_updates())
+        self.check_now_button.grid(row=0, column=1, sticky="e", padx=(8, 0))
+        form.add(row)
+
+    def set_check_updates(self, enabled):
+        self.save_settings(**{'Updates.CHECK': enabled})
+        self.check_updates = enabled
+        self.log_message("Update checks on" if enabled else "Update checks off")
+
+    def update_tick(self):
+        try:
+            if self.check_updates:
+                self.check_for_updates(automatic=True)
+        finally:
+            self.root.after(UPDATE_EVERY_MS, self.update_tick)
+
+    def check_for_updates(self, automatic=False):
+        """Ask GitHub for the latest release in the background; on_update_checked shows the answer."""
+        if self.update_checking:
+            return
+        self.update_checking = True
+        if not automatic:
+            self.update_status.config(text="Checking...")
+            self.check_now_button.config(state=tk.DISABLED)
+
+        def work():
+            try:
+                release, problem = updates.check(), None
+            except updates.CheckFailed as e:
+                release, problem = None, str(e)
+            except Exception as e:  # never let a surprise in GitHub's answer reach the user as a crash
+                release, problem = None, repr(e)
+            self.post(self.on_update_checked, release, problem, automatic)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def on_update_checked(self, release, problem, automatic):
+        self.update_checking = False
+        self.check_now_button.config(state=tk.NORMAL)
+        if problem:
+            self.update_status.config(text=f"Version {VERSION}. Couldn't check for updates: {problem}")
+            if not automatic:
+                self.log_message(f"WARNING: Couldn't check for updates: {problem}")
+            return
+        if release is None:
+            self.update_found = None
+            self.update_button.grid_remove()
+            self.update_status.config(text=f"Version {VERSION}: the latest")
+            if not automatic:
+                self.log_message(f"You have the latest version ({VERSION})")
+            return
+        self.update_found = release
+        self.update_button.grid()
+        self.update_status.config(text=f"Version {VERSION}. Version {release['version']} is available: "
+                                       "click Update available at the top.")
+        message = f"Version {release['version']} of the app is available"
+        if not automatic or release['version'] != self.update_notified:
+            self.log_message(f"{message}; click Update available at the top of the window")
+        if automatic and release['version'] != self.update_notified:
+            self.update_notified = release['version']
+            self.save_settings(**{'Updates.NOTIFIED': release['version']})
+            self.tray.notify(f"{message}. Open the window and click Update available.")
+        if not automatic:
+            self.offer_update()
+
+    def offer_update(self):
+        """Say what the new version is and open its download page if you want it."""
+        release = self.update_found
+        if release is None:
+            return
+        what = "Download the new JustAnotherDRP.exe from" if release['download'] else "Get it from"
+        text = f"Version {release['version']} is available (you have {VERSION})."
+        if release['notes']:
+            text += f"\n\n{release['notes']}"
+        text += f"\n\n{what} its GitHub page?"
+        if messagebox.askyesno("Update available", text):
+            webbrowser.open(release['url'])
 
     # ------------------------------------------------------------ scheduled statuses
 
