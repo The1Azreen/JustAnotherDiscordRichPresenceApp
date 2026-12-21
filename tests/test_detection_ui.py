@@ -136,6 +136,21 @@ class DetectionTests(AppTestCase):
         self.assertEqual((app.console_combo.get(), app.game_titles), ("PS2", ["Okami"]))
         self.assertEqual(app.game_combo.get(), "Okami")
 
+    def test_emulator_game_selects_its_console_and_database_row(self):
+        app = self.app
+        app.rpc = FakeRPC(accept=True)
+        app.detect_games_var.set(False)
+        app.detect_emulators_var.set(True)  # detection stays on with only emulators
+        app.game_combo.set("My own status")
+
+        app.on_running_games([{"name": "Okami", "console": "PS2", "custom": True, "emulator": "PCSX2"}])
+        self.assertEqual((app.console_combo.get(), app.game_combo.get()), ("PS2", "Okami"))
+        self.assertIn("Detected Okami in PCSX2", app.log_text.get("1.0", "end"))
+
+        app.on_running_games([])
+        self.assertIsNone(app.detected)
+        self.assertEqual(app.game_combo.get(), "My own status")
+
     def test_save_as_game_adds_the_form_to_the_database(self):
         app = self.app
         self.assertEqual(app.save_game_button.cget("text"), "Add to database")

@@ -14,6 +14,7 @@ import threading
 import urllib.request
 import app_state
 import autostart
+import emulator_detect
 import game_detect
 import tray as tray_module
 import database
@@ -133,8 +134,11 @@ class DiscordRPCApp:
         self.applied_countdown = None  # minutes of the countdown last applied
         self.finished_end_time = None  # end_time of the countdown whose end was already handled
         self.detect_games = False
+        self.detect_emulators = False
         self.minimize_to_tray = False
         self.matcher = None           # game_detect.GameMatcher once Discord's game list is loaded
+        self.emulator_matcher = None  # emulator_detect.EmulatorMatcher, loaded with it
+        self.matcher_has_list = False  # whether self.matcher has Discord's list (PC games) in it
         self.matcher_loading = False
         self.scan_running = False
         self.detected = None          # {'game', 'prev' status, 'overridden', 'form_before' or 'failed'} while a detected game runs
@@ -196,7 +200,7 @@ class DiscordRPCApp:
             autostart.refresh()  # keep the sign-in entry pointing at this copy of the app
         except OSError as e:
             print(f"Could not update the start-with-Windows entry: {e}")
-        if self.detect_games:
+        if self.detect_games or self.detect_emulators:
             self.start_game_detection()
         self.root.after(DETECT_MS, self.detection_tick)
 
@@ -237,6 +241,7 @@ class DiscordRPCApp:
         self.auto_connect = get_bool('Settings', 'AUTO_CONNECT', False)
         self.keep_timer = get_bool('Settings', 'KEEP_TIMER_ON_SWITCH', False)
         self.detect_games = get_bool('Settings', 'DETECT_GAMES', False)
+        self.detect_emulators = get_bool('Settings', 'DETECT_EMULATORS', False)
         self.minimize_to_tray = get_bool('Settings', 'MINIMIZE_TO_TRAY', False)
         self.local_db_path = config.get('Settings', 'LOCAL_DATABASE', fallback='').strip() or DEFAULT_LOCAL_DB
         try:
@@ -1022,9 +1027,15 @@ class DiscordRPCApp:
             form, "Detect PC games", self.detect_games,
             "Sets your status when a PC game starts, using Discord's list of known games (plus a "
             "Process column in your database), and puts your previous status back when it closes. "
-            "Console games can't be detected. Discord may also show the game itself; turn off "
-            "Settings > Activity Privacy > Share your detected activities in Discord if you see it twice.",
-            self.set_detect_games, pady=(6, 0))
+            "Discord may also show the game itself; turn off Settings > Activity Privacy > Share "
+            "your detected activities in Discord if you see it twice.",
+            self.set_detect_games)
+        self.detect_emulators_var = self.add_setting_toggle(
+            form, "Detect emulator games", self.detect_emulators,
+            "Reads the window title of emulators (RetroArch, PCSX2, DuckStation, Dolphin, RPCS3, Cemu, "
+            "Ryujinx, yuzu, Citra, melonDS, mGBA, PPSSPP, Flycast, xemu, Xenia and more) and sets "
+            "the game from your database, on its console. Games not in your database aren't detected.",
+            self.set_detect_emulators, pady=(6, 0))
 
         form.add(theme.divider(form.body), pady=20)
 
@@ -1122,8 +1133,23 @@ class DiscordRPCApp:
 
     def set_detect_games(self, enabled):
         self.save_settings(**{'Settings.DETECT_GAMES': enabled})
-        if enabled:
-            self.start_game_detection()
+        self.detection_changed()
+
+    def set_detect_emulators(self, enabled):
+        self.save_settings(**{'Settings.DETECT_EMULATORS': enabled})
+        self.detection_changed()
+
+    def detection_on(self):
+        return self.detect_games_var.get() or self.detect_emulators_var.get()
+
+    def detection_changed(self):
+        """After either detection switch flips: load what's needed, or end a detected game."""
+        if self.detection_on():
+            # Discord's list is only downloaded for PC games; get it if that was just turned on
+            if self.matcher is not None and self.detect_games_var.get() and not self.matcher_has_list:
+                self.reload_game_matcher()
+            else:
+                self.start_game_detection()
         elif self.detected:
             self.end_detected_game()
 
@@ -2418,43 +2444,72 @@ That's it! Click "Load" to import your games from Google Sheets.
             return
         self.matcher_loading = True
         custom = self.db.process_list() if self.db else []
+        df = self.db.games_data if self.db else None
+        titles = (list(zip(df['Game Title'], df['Console']))
+                  if df is not None and 'Console' in df.columns else [])
+        with_list = self.detect_games_var.get()  # the 13 MB list is only for PC games
 
         def load():
             try:
-                matcher = game_detect.GameMatcher(game_detect.load_detectable(), custom)
+                matcher = game_detect.GameMatcher(game_detect.load_detectable() if with_list else (), custom)
             except Exception as e:
                 print(f"Could not load the game list: {e!r}")
                 matcher = game_detect.GameMatcher((), custom)
-            self.post(self.on_matcher_ready, matcher)
+            emulators = emulator_detect.EmulatorMatcher(titles)
+            self.post(self.on_matcher_ready, matcher, emulators, with_list)
         threading.Thread(target=load, daemon=True).start()
 
-    def on_matcher_ready(self, matcher):
+    def on_matcher_ready(self, matcher, emulators=None, with_list=True):
         self.matcher, self.matcher_loading = matcher, False
+        self.emulator_matcher = emulators or emulator_detect.EmulatorMatcher(())
+        self.matcher_has_list = with_list
+        if self.detect_games_var.get() and not with_list:
+            self.reload_game_matcher()  # PC games were turned on while it loaded
+            return
         if game_detect.psutil is None:
             self.log_message("WARNING: Game detection needs the psutil package (pip install psutil)")
-        elif len(matcher):
-            self.log_message(f"Game detection on: {len(matcher)} game executables known")
-            self.detection_tick(reschedule=False)
-        else:
-            self.log_message("WARNING: Couldn't get Discord's game list; only games with a "
-                             "Process column in your database will be detected")
+            return
+        if self.detect_games_var.get():
+            if len(matcher):
+                self.log_message(f"Game detection on: {len(matcher)} game executables known")
+            else:
+                self.log_message("WARNING: Couldn't get Discord's game list; only games with a "
+                                 "Process column in your database will be detected")
+        if self.detect_emulators_var.get():
+            self.log_message(f"Emulator detection on: {len(self.emulator_matcher)} database titles")
+        self.detection_tick(reschedule=False)
 
     def reload_game_matcher(self):
-        """Rebuild after the database changes, so its Process column is picked up."""
-        self.matcher = None
-        if self.detect_games_var.get():
+        """Rebuild after the database changes, so its Process column and titles are picked up."""
+        self.matcher = self.emulator_matcher = None
+        if self.detection_on():
             self.start_game_detection()
 
     def detection_tick(self, reschedule=True):
         """Every few seconds, list processes in a thread (it takes about a second)."""
         try:
-            if self.detect_games_var.get() and self.matcher is not None and not self.scan_running:
+            if self.detection_on() and self.matcher is not None and not self.scan_running:
                 self.scan_running = True
-                matcher = self.matcher
+                matcher, emulators = self.matcher, self.emulator_matcher
+                pc, emu = self.detect_games_var.get(), self.detect_emulators_var.get()
 
                 def scan():
                     try:
-                        games = matcher.running_games(game_detect.running_processes())
+                        games = []
+                        if pc:
+                            # With emulator detection on, an emulator isn't a game of its own
+                            games = matcher.running_games(game_detect.running_processes(),
+                                                          emulator_detect.is_emulator if emu else None)
+                        if emu and emulators is not None:
+                            in_emulators = emulators.running_games(emulator_detect.emulator_windows())
+                            # Your own Process entries first, then emulators, then Discord's list
+                            ordered = ([g for g in games if g['custom']] + in_emulators
+                                       + [g for g in games if not g['custom']])
+                            games, seen = [], set()
+                            for game in ordered:
+                                if game['name'] not in seen:
+                                    seen.add(game['name'])
+                                    games.append(game)
                     except Exception as e:
                         print(f"Process scan failed: {e!r}")
                         games = None
@@ -2466,7 +2521,7 @@ That's it! Click "Load" to import your games from Google Sheets.
 
     def on_running_games(self, games):
         self.scan_running = False
-        if games is None or not self.detect_games_var.get():
+        if games is None or not self.detection_on():
             return
         names = [g['name'] for g in games]
         if self.detected:
@@ -2508,7 +2563,8 @@ That's it! Click "Load" to import your games from Google Sheets.
             self.applying_detected = False
         if ok:
             self.detected = {'game': game, 'prev': prev, 'overridden': False, 'form_before': form_before}
-            self.log_message(f"Detected {title}; status set")
+            where = f" in {game['emulator']}" if game.get('emulator') else ""
+            self.log_message(f"Detected {title}{where}; status set")
             return
         self.restore_form(form_before)
         self.start_time, self.end_time = timers_before

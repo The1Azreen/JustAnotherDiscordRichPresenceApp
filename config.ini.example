@@ -18,6 +18,9 @@ MINIMIZE_TO_TRAY = False
 # Set your status automatically while a PC game is running
 DETECT_GAMES = False
 
+# Set your status from the game shown in an emulator's window title
+DETECT_EMULATORS = False
+
 # Default update interval (seconds)
 UPDATE_INTERVAL = 15
 

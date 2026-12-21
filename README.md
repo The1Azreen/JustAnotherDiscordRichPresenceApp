@@ -17,6 +17,7 @@ A Python application with a graphical user interface (GUI) that allows you to di
 - 💾 **Remembers Everything**: Settings you change in the app are saved to `config.ini`, and your last status is restored (and sent again) the next time you start it
 - 🔁 **Auto-Reconnect**: If Discord quits or restarts, the app reconnects when it's back and sets your status again, keeping the elapsed time
 - 🕹️ **PC Game Detection**: Sets your status when a PC game starts (Discord's list of ~10,000 known games, plus your own) and puts your previous status back when it closes
+- 👾 **Emulator Detection**: Reads the window title of RetroArch, PCSX2, DuckStation, Dolphin, RPCS3, Cemu, Ryujinx, yuzu, Citra, melonDS, mGBA, PPSSPP and ~40 other emulators, and sets the game from your database on its console
 - ⏳ **Countdown**: Show "1:29:59 left" instead of elapsed time, and choose what happens when it reaches 0: keep the status, switch to elapsed time, or clear it (a tray notification tells you when the window is hidden)
 - 🗔 **System Tray and Start with Windows**: Minimize to the tray and start at sign-in, so your status is set without opening the window. Right-click the tray icon and pick from **Recent games** (your last 5 statuses, with all their text, images and buttons) to switch status without opening the window
 - ✅ **Field Checks**: Text Discord would reject (too short or long, links without http(s), half-filled buttons) is marked in red before you apply
@@ -368,8 +369,18 @@ Turn on **Settings → Detect PC games** and the app checks every 15 seconds for
 
 - Games are recognised by their executable using Discord's public list of detectable games, the one Discord uses for its own "Playing ..." status. The app downloads it once a week to your user data folder (about 1.5 MB after trimming).
 - For games that aren't on that list, add a **Process** column to your database with the executable name, e.g. `MyGame.exe` or just `MyGame`. You can also paste a full path (Explorer's "Copy as path" works, quotes and all) to match only that copy of the game. These entries win over Discord's list.
-- Only PC games can be detected. Console games, including emulated ones, don't show up as their own process.
+- Console games running in an emulator are found by **Detect emulator games**; see below.
 - Discord may show the game twice: once from its own detection and once from this app. To avoid that, turn off **Activity Privacy → Share your detected activities with others** in Discord.
+
+### Emulator Detection
+
+Turn on **Settings → Detect emulator games** (it works with or without PC detection) and every 15 seconds the app reads the window titles of running emulators. Most emulators show the game there, e.g. `Dolphin 2412 | JIT64 | Vulkan | Super Mario Sunshine (GMSE01)` or `RetroArch Snes9x 1.62 || Legend of Zelda, The - A Link to the Past (USA)`. When the title names a game from your database, the app picks that console and game and sends its row, just like choosing it yourself. Closing the game, or the emulator, puts your previous status back.
+
+- Supported: RetroArch (the console comes from the core), PCSX2, DuckStation, PCSX-Redux, ePSXe, RPCS3, shadPS4, PPSSPP, Vita3K, Dolphin, Cemu, Ryujinx, yuzu, suyu, Sudachi, Citron, Eden, Citra, Lime3DS, Azahar, melonDS, DeSmuME, mGBA, VisualBoyAdvance-M, SameBoy, BGB, Gambatte, Snes9x, bsnes, Mesen, FCEUX, Nestopia, Project64, simple64, Rosalie's Mupen GUI, ares, higan, Kega Fusion, BlastEm, Gens, Yabause, Kronos, SSF, Flycast, redream, Demul, nullDC, xemu, Xenia, MagicEngine, Mednafen, Oswan, NeoRAGEx, MAME and FinalBurn Neo. The list is in `emulator_detect.py`.
+- Titles are compared without case, accents, punctuation, "The", region tags like `(USA)`, disc IDs, versions and ROM file extensions, so No-Intro file names match too. A ROM extension (`.gbc`, `.sms`, ...) also picks the console when a game is on more than one.
+- Only games in your database are detected, and only on a console that emulator plays. Nothing is set while an emulator sits in its game list.
+- With PC detection also on, an emulator itself is no longer detected as a PC game from Discord's list. A **Process** entry you added for it still is, and wins over the game in its window.
+- The window title formats were written from what each emulator usually shows; versions change them. If a game in your database isn't picked up, its window title is what to compare against your row's Game Title.
 
 Your last status is kept in the same folder, as `last_status.json`; delete it to start with an empty form. Set the `JADRPA_DATA_DIR` environment variable to use a different folder.
 
@@ -460,6 +471,9 @@ MINIMIZE_TO_TRAY = False
 
 # Set your status automatically while a PC game is running
 DETECT_GAMES = False
+
+# Set your status from the game shown in an emulator's window title
+DETECT_EMULATORS = False
 
 # Update interval in seconds (future feature)
 UPDATE_INTERVAL = 15

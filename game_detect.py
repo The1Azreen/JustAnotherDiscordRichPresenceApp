@@ -3,8 +3,8 @@ Detect which PC game is running, from the process list.
 
 Games are matched by executable, using Discord's public list of detectable
 games (the same list Discord uses to show "Playing ..." on its own) plus any
-'Process' column in the user's game database. Console games can't be seen
-from the PC, so only PC games are detected.
+'Process' column in the user's game database. Console games running in an
+emulator are found by emulator_detect instead.
 """
 import json
 import os
@@ -141,11 +141,18 @@ class GameMatcher:
                 return game
         return None
 
-    def running_games(self, processes):
-        """Games found in [(name, exe path)], custom ones first, without duplicates."""
+    def running_games(self, processes, skip_listed=None):
+        """Games found in [(name, exe path)], custom ones first, without duplicates.
+
+        skip_listed(name) -> True leaves that process out of matches from Discord's
+        list (custom Process entries still match it): emulators are on Discord's
+        list as themselves, and the game inside one is found from its window instead.
+        """
         found = {}
         for name, exe in processes:
             game = self.match(name, exe)
+            if game and not game["custom"] and skip_listed and skip_listed(name):
+                continue
             if game and game["name"] not in found:
                 found[game["name"]] = game
         return sorted(found.values(), key=lambda g: not g["custom"])
