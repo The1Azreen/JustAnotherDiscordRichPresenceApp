@@ -569,6 +569,8 @@ JustAnotherDiscordRichPresenceApp/
 │   ├── schedule.py         # Scheduled statuses (times, days, saved entries)
 │   ├── updates.py          # Update checker (GitHub Releases)
 │   ├── backup.py           # Backup and restore (one zip file)
+│   ├── playtime.py         # Total playtime on the status ("42h played")
+│   ├── ratelimit.py        # Keeps to Discord's limit of 5 status updates every 20 seconds
 │   ├── autostart.py        # Start with Windows (per-user Run key)
 │   └── single_instance.py  # Keeps to one running copy; opening it again shows the window
 ├── build_exe.bat           # Builds dist\JustAnotherDRP.exe with PyInstaller
@@ -689,6 +691,9 @@ NOTIFIED =
 - Make sure the sheet is shared with your service account email
 - Verify both Google Sheets API and Google Drive API are enabled
 - Check that credentials.json is in the correct location
+
+### My status took a few seconds to change
+- Discord takes at most 5 status updates every 20 seconds. When more than that come in a row (e.g. a detected game closing as a scheduled status comes due, or several statuses set quickly from the tray), the app waits and then sends only the newest one, so Discord always ends up on your latest status. The Log says how long it waits.
 
 ## Development
 

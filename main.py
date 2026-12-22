@@ -14,7 +14,7 @@ import sys
 import threading
 import urllib.request
 import webbrowser
-from app import VERSION, app_state, autostart, away, backup, covers, database, emulator_detect, episodes, game_detect, hotkeys, pipeline, playtime, schedule, single_instance, stats, theme, updates
+from app import VERSION, app_state, autostart, away, backup, covers, database, emulator_detect, episodes, game_detect, hotkeys, pipeline, playtime, ratelimit, schedule, single_instance, stats, theme, updates
 from app import tray as tray_module
 from app.database import GameDatabase
 from app.discord_rpc import (DiscordRPC, ACTIVITY_TYPES, STATUS_DISPLAY_TYPES, MAX_BUTTON_LABEL, make_buttons,
@@ -228,6 +228,9 @@ class DiscordRPCApp:
         self.playtime_cache = {}      # (game, console) -> (label or None, time looked up)
         self.playtime_sent = None     # the playtime label Discord was last sent
         self.playtime_tables_at = 0   # when the Stats tables were last brought up to date for it
+        self.presence_limit = ratelimit.RateLimit()  # Discord takes 5 status updates every 20 seconds
+        self.presence_pending = None  # ('update', kwargs) or ('clear', None) waiting for the limit
+        self.presence_job = None      # after() id of the send of presence_pending
         self.backup_running = False
         self.restart_after_close = False  # set by a restore: main() starts the app again
         self.keep_timer = False
@@ -1852,11 +1855,11 @@ class DiscordRPCApp:
     def go_away(self):
         """Swap the status for the away one (or clear it). Your real status is kept to come back to."""
         if self.away_mode == away.MODE_CLEAR:
-            ok = self.rpc.clear_presence()
+            ok = self.send_clear()
             what = "status cleared until you're back"
         else:
             kwargs = away.away_kwargs(self.last_status['kwargs'], self.away_text)
-            ok = self.rpc.update_presence(start_timestamp=self.away_watch.since, **kwargs)
+            ok = self.send_presence(start_timestamp=self.away_watch.since, **kwargs)
             what = "status shows you're away"
         if ok:
             self.log_message(f"Away: no input for {self.away_minutes}+ minutes; {what}")
@@ -1948,7 +1951,7 @@ class DiscordRPCApp:
         if label == self.playtime_sent and not force:
             return
         start, end = (None, self.end_time) if self.end_time else (self.start_time, None)
-        if self.rpc.update_presence(start_timestamp=start, end_timestamp=end,
+        if self.send_presence(start_timestamp=start, end_timestamp=end,
                                     **self.with_playtime(status['kwargs'], status['session'])):
             if label != self.playtime_sent and label:
                 self.log_message(f"Status updated: {label}")
@@ -2597,6 +2600,7 @@ class DiscordRPCApp:
         if not connected:
             self.applied = None
             self.away_watch.reset()  # reconnecting sends your real status
+            self.drop_pending_presence()  # likewise
         self.show_discord_user(self.rpc.user if (connected and self.rpc) else None)
         if connected:
             self.connection_status.config(text="Connected", fg=theme.GREEN)
@@ -3429,7 +3433,7 @@ That's it! Click "Load" to import your games from Google Sheets.
         start, end = (None, self.end_time) if countdown else (self.start_time, None)
         sent = self.with_playtime(kwargs, session)
         success = self.send_to_discord(
-            lambda: self.rpc.update_presence(start_timestamp=start, end_timestamp=end, **sent))
+            lambda: self.send_presence(start_timestamp=start, end_timestamp=end, **sent))
 
         if success:
             self.playtime_sent = self.playtime_label(*session)
@@ -3606,7 +3610,7 @@ That's it! Click "Load" to import your games from Google Sheets.
         else:
             self.end_time = None
         start, end = (None, self.end_time) if countdown else (self.start_time, None)
-        if self.rpc.update_presence(start_timestamp=start, end_timestamp=end,
+        if self.send_presence(start_timestamp=start, end_timestamp=end,
                                     **self.with_playtime(status['kwargs'], status['session'])):
             self.playtime_sent = self.playtime_label(*status['session'])
             self.applied = self.last_applied_fields
@@ -3654,7 +3658,7 @@ That's it! Click "Load" to import your games from Google Sheets.
         unchanged = self.presence_fields() == baseline
         if not self.start_time:
             self.start_time = int(time.time())
-        if not self.rpc.update_presence(start_timestamp=self.start_time,
+        if not self.send_presence(start_timestamp=self.start_time,
                                         **self.with_playtime(status['kwargs'], status['session'])):
             if self.rpc.is_connected():
                 self.log_message(f"ERROR: Could not switch to elapsed time: {self.rpc.last_error}")
@@ -3712,6 +3716,69 @@ That's it! Click "Load" to import your games from Google Sheets.
         entry.focus_set()
         self.log_message(f"WARNING: {problems[entry]}")
 
+    # ------------------------------------------------------------ Discord's rate limit
+
+    def send_presence(self, **kwargs):
+        """Set the status on Discord (DiscordRPC.update_presence), keeping to Discord's rate limit.
+
+        Past the limit the status waits and True is returned: it goes out, as the
+        newest status, as soon as Discord takes another update (see flush_presence).
+        """
+        return self.send_or_wait('update', kwargs)
+
+    def send_clear(self):
+        """Clear the status on Discord, keeping to the rate limit like send_presence."""
+        return self.send_or_wait('clear', None)
+
+    def send_or_wait(self, kind, kwargs):
+        wait = self.presence_limit.wait() if self.presence_limit else 0
+        if wait <= 0 and self.presence_pending is None:
+            return self.send_now(kind, kwargs)
+        if not self.rpc or not self.rpc.is_connected():
+            return False
+        if self.presence_pending is None:
+            self.log_message(f"Discord takes {ratelimit.LIMIT} status updates every "
+                             f"{ratelimit.WINDOW_SECONDS:g} seconds; your latest goes out in {max(1, round(wait))}s")
+        self.presence_pending = (kind, kwargs)  # only the newest matters: each one replaces the whole status
+        if self.presence_job is None:
+            self.presence_job = self.root.after(int(wait * 1000) + 50, self.flush_presence)
+        return True
+
+    def send_now(self, kind, kwargs):
+        ok = self.rpc.update_presence(**kwargs) if kind == 'update' else self.rpc.clear_presence()
+        if self.presence_limit:
+            self.presence_limit.record()
+        return ok
+
+    def flush_presence(self):
+        """Send the status that was waiting for the rate limit."""
+        self.presence_job = None
+        if self.presence_pending is None or not self.connected or not self.rpc:
+            self.presence_pending = None
+            return
+        wait = self.presence_limit.wait() if self.presence_limit else 0
+        if wait > 0:  # e.g. another update went out meanwhile
+            self.presence_job = self.root.after(int(wait * 1000) + 50, self.flush_presence)
+            return
+        pending, self.presence_pending = self.presence_pending, None
+        if self.send_now(*pending):
+            return
+        if self.rpc.is_connected():
+            self.log_message(f"ERROR: Discord didn't take your status: {self.rpc.last_error}")
+        else:
+            self.session_logger.stop("disconnect")
+            self.set_connected(False)  # the watchdog reconnects and sends your status
+
+    def drop_pending_presence(self):
+        """Forget a status waiting for the rate limit (e.g. Discord went away: reconnecting sends it)."""
+        self.presence_pending = None
+        if self.presence_job is not None:
+            try:
+                self.root.after_cancel(self.presence_job)
+            except tk.TclError:
+                pass
+            self.presence_job = None
+
     def send_to_discord(self, action):
         """Run an RPC call; if Discord dropped the pipe (e.g. it restarted), reconnect and retry once."""
         if action():
@@ -3740,7 +3807,7 @@ That's it! Click "Load" to import your games from Google Sheets.
         if self.detected and not self.applying_detected:
             self.detected['overridden'] = True
 
-        if self.send_to_discord(self.rpc.clear_presence):
+        if self.send_to_discord(self.send_clear):
             self.session_logger.stop("clear")
             if self.last_status:  # still restored into the form next time, but not sent
                 self.last_status['active'] = False
@@ -4052,7 +4119,7 @@ That's it! Click "Load" to import your games from Google Sheets.
         else:
             self.applying_detected = True
             try:
-                if self.rpc.clear_presence():
+                if self.send_clear():
                     self.session_logger.stop("clear")
                     self.applied = None
                     self.refresh_primary_button()
