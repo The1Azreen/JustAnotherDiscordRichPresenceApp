@@ -250,6 +250,40 @@ class CountdownTests(AppTestCase):
                     self.assertEqual(app.rpc.updates, 0)
                     self.assertFalse(app.last_status["active"])
 
+    def test_kept_countdown_doesnt_start_over_when_sent_again(self):
+        """After a restart or reconnect: the status comes back as it was, its countdown still over."""
+        app = self.app
+        self.apply_countdown(main.COUNTDOWN_KEEP)
+        ended = app.last_status["end_time"] = app.end_time
+        app.set_connected(False)
+        app.end_time = app.start_time = None  # as after a restart
+        app.rpc = FakeRPC(accept=True)
+        app.set_connected(True)
+        with mock.patch.object(app, "log_message") as log:
+            app.resend_last_status()
+            app.resend_last_status()  # e.g. a second reconnect: said once
+        self.assertEqual([s["end_timestamp"] for s in app.rpc.sent], [ended, ended])
+        self.assertEqual(sum("ended while disconnected" in c.args[0] for c in log.call_args_list), 1)
+        self.assertTrue(app.last_status["active"])
+        app.check_countdown_finished()  # no second "Countdown finished"
+        self.assertEqual(app.rpc.updates, 2)
+
+    def test_kept_countdown_after_coming_back_from_away(self):
+        app = self.app
+        self.apply_countdown(main.COUNTDOWN_KEEP)
+        app.check_countdown_finished()  # it ended while you were at the PC
+        ended = app.end_time
+        app.last_status["session"][1] = "PC"  # console games never go away
+        app.away_var.set(True)
+        idle = [10_000]
+        app.away_watch.idle_seconds = lambda: idle[0]
+        app.check_away()
+        self.assertTrue(app.away_watch.away)
+        idle[0] = 0
+        app.check_away()  # back: the status is sent again
+        self.assertEqual(app.rpc.sent[-1]["end_timestamp"], ended)
+        self.assertEqual(app.rpc.sent[-1]["details"], "Painting")
+
 
 
 class RecentGamesTests(AppTestCase):

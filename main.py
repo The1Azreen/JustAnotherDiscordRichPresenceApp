@@ -3593,8 +3593,15 @@ That's it! Click "Load" to import your games from Google Sheets.
                 elif not self.rpc.is_connected():
                     self.set_connected(False)
                 return
-            # Keep counting down to the same moment; start again if it has passed
-            self.end_time = saved_end if saved_end and saved_end > time.time() else int(time.time() + countdown * 60)
+            if saved_end and saved_end <= time.time():
+                # "Keep the status": it stays as Discord showed it, ended; it doesn't start over
+                if self.finished_end_time != saved_end:
+                    self.finished_end_time = saved_end
+                    self.log_message("Your countdown ended while disconnected; your status is set again as it was")
+                self.end_time = saved_end
+            else:
+                # Keep counting down to the same moment (or start, if none was saved)
+                self.end_time = saved_end or int(time.time() + countdown * 60)
             status['end_time'] = self.end_time
         else:
             self.end_time = None
