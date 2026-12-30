@@ -103,7 +103,7 @@ To run the app without Python, build a standalone exe:
 build_exe.bat
 ```
 
-This installs the build tools, then writes `dist\JustAnotherDRP.exe` with the pixel-window icon from `assets\app.ico` (regenerate it with `python tools\make_icon.py`). Put `config.ini` and `games_database.xlsx` (and `credentials.json` if you use Google Sheets) next to the exe; it reads them from its own folder.
+This installs the build tools in an environment of their own (`build\venv`), then writes `dist\JustAnotherDRP.exe` with the pixel-window icon from `assets\app.ico` (regenerate it with `python tools\make_icon.py`). Put `config.ini` and `games_database.xlsx` (and `credentials.json` if you use Google Sheets) next to the exe; it reads them from its own folder.
 
 ## Usage
 
