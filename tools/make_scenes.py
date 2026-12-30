@@ -5,8 +5,8 @@ title has no cover of its own.
     coding.png    Azreen at a laptop, at night
     reading.png   Azreen in an armchair with an open book
 
-Pixel art on an 80x80 grid, scaled up. The head is tools/art/head.png, cut out of
-the pixel portrait on the1azreen.neocities.org; everything else is drawn here.
+Pixel art on an 80x80 grid, scaled up, in the style of a handheld RPG's trainer
+sprites: dark outlines and two or three flat tones per colour.
 
 Statuses link to them on GitHub (see app/media.py), so commit and push changes
 before Discord can show them.
@@ -20,11 +20,11 @@ import sys
 from PIL import Image, ImageDraw
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-HEAD = os.path.join(ROOT, "tools", "art", "head.png")
 GRID, SCALE = 80, 10
 
-INK = "#2B1B4F"  # the portrait's outline
-SKIN, SKIN_DARK = "#EFAC8E", "#C28066"
+INK = "#241A38"
+SKIN, SKIN_DARK, SKIN_LIGHT = "#E3A57C", "#B9754F", "#F6C9A0"
+HAIR, HAIR_MID, HAIR_LIGHT = "#1B1B29", "#343A54", "#5A6588"
 
 
 def body(d, main, shade, light):
@@ -37,8 +37,60 @@ def body(d, main, shade, light):
     d.line([(50, 50), (59, 54)], fill=light)
 
 
-def head(img):
-    img.alpha_composite(Image.open(HEAD).convert("RGBA"), (17, 6))
+def head(img, looking_down=False):
+    """Swept-back black hair and rectangular glasses, drawn on its own 35x38 grid."""
+    h = Image.new("RGBA", (35, 38), (0, 0, 0, 0))
+    d = ImageDraw.Draw(h)
+    # Neck, in the chin's shadow
+    d.rectangle((13, 29, 21, 37), fill=SKIN_DARK)
+    d.polygon([(14, 38), (20, 38), (17, 39)], fill=SKIN_DARK)
+    d.line((12, 29, 12, 35), fill=INK)
+    d.line((22, 29, 22, 35), fill=INK)
+    # Ears
+    for x in (3, 28):
+        d.rounded_rectangle((x, 17, x + 3, 23), 1, fill=SKIN, outline=INK)
+    # Face
+    d.polygon([(5, 10), (29, 10), (29, 23), (27, 28), (21, 33), (13, 33), (7, 28), (5, 23)],
+              fill=SKIN, outline=INK)
+    d.polygon([(28, 14), (28, 23), (26, 28), (21, 32), (15, 32), (21, 29), (25, 24), (26, 14)], fill=SKIN_DARK)
+    d.polygon([(11, 11), (19, 11), (16, 14), (10, 14)], fill=SKIN_LIGHT)
+    d.line((8, 25, 10, 25), fill=SKIN_LIGHT)
+    # Hair: sides, then the top swept up and over to one side
+    d.polygon([(4, 9), (9, 9), (8, 14), (6, 19), (4, 18)], fill=HAIR)
+    d.polygon([(30, 9), (25, 9), (26, 14), (28, 19), (30, 18)], fill=HAIR)
+    d.polygon([(3, 14), (3, 8), (6, 4), (9, 3), (11, 1), (15, 1), (18, 0), (23, 1), (26, 3), (29, 5), (31, 9),
+               (31, 14), (28, 14), (26, 11), (23, 9), (20, 11), (18, 9), (14, 12), (13, 10), (9, 14), (6, 15)],
+              fill=HAIR)
+    d.polygon([(7, 7), (12, 4), (19, 3), (14, 6), (9, 10), (6, 12)], fill=HAIR_MID)
+    d.polygon([(18, 7), (22, 4), (26, 6), (28, 10), (24, 7)], fill=HAIR_MID)
+    d.line([(9, 7), (12, 5), (15, 4)], fill=HAIR_LIGHT)
+    d.line([(21, 5), (24, 5)], fill=HAIR_LIGHT)
+    # Eyebrows
+    d.line([(8, 16), (13, 16)], fill=HAIR)
+    d.line([(21, 16), (26, 16)], fill=HAIR)
+    # Glasses, with the eyes behind them
+    for x in (7, 19):
+        d.rectangle((x, 18, x + 8, 24), fill="#F4EEF2", outline=HAIR)
+        if looking_down:
+            d.rectangle((x + 1, 19, x + 7, 21), fill=SKIN)
+            d.line((x + 2, 22, x + 6, 22), fill=INK)
+            d.line((x + 1, 23, x + 7, 23), fill=SKIN)
+            d.line((x + 3, 23, x + 5, 23), fill="#5B3A2E")
+        else:
+            d.line((x + 1, 19, x + 7, 19), fill=SKIN)
+            d.line((x + 1, 20, x + 7, 20), fill=INK)  # upper lid
+            for side in (x + 1, x + 7):
+                d.line((side, 21, side, 23), fill=SKIN)
+            d.rectangle((x + 3, 21, x + 5, 23), fill=INK)
+            d.point((x + 4, 23), fill="#8A5A3C")
+    d.line((16, 20, 18, 20), fill=HAIR)
+    d.line((5, 19, 6, 19), fill=HAIR)
+    d.line((28, 19, 29, 19), fill=HAIR)
+    # Nose and a small smile
+    d.line([(17, 25), (18, 26)], fill=SKIN_DARK)
+    d.line((15, 29, 19, 29), fill="#7A3B35")
+    d.point((20, 28), fill="#7A3B35")
+    img.alpha_composite(h, (23, 13))
 
 
 def hand(d, x, y, flip=False):
@@ -46,11 +98,11 @@ def hand(d, x, y, flip=False):
     for i in range(4):
         top = y + i * 3
         d.rectangle((x, top, x + 5, top + 3), fill=SKIN, outline=INK)
-        d.point((x + (1 if flip else 4), top + 1), fill="#FFD9C7")
+        d.point((x + (1 if flip else 4), top + 1), fill=SKIN_LIGHT)
 
 
 def coding():
-    img = Image.new("RGBA", (GRID, GRID), "#1D1240")
+    img = Image.new("RGBA", (GRID, GRID), "#43307F")
     d = ImageDraw.Draw(img)
     # Night window
     d.rectangle((57, 5, 76, 31), fill="#0D0820", outline="#B471B0")
@@ -71,21 +123,21 @@ def coding():
         for length, colour in words:
             d.line((x, 13 + row * 3, x + length - 1, 13 + row * 3), fill=colour)
             x += length + 1
-    d.rectangle((9, 37, 14, 73), fill="#3A2A6B", outline=INK)
+    d.rectangle((9, 37, 14, 73), fill="#2A1D57", outline=INK)
 
-    body(d, "#6B46B8", "#4C2F8C", "#9270DB")
+    body(d, "#8A5BD6", "#6238A8", "#B08CF0")
     head(img)
     # Hood round the neck, and its strings
     d.line([(30, 47), (34, 51), (40, 53), (46, 51), (50, 47)], fill=INK)
-    d.line([(29, 48), (34, 52), (40, 54), (46, 52), (51, 48)], fill="#9270DB")
+    d.line([(29, 48), (34, 52), (40, 54), (46, 52), (51, 48)], fill="#B08CF0")
     d.line((36, 54, 36, 58), fill="#FFFFFF")
     d.line((44, 54, 44, 58), fill="#FFFFFF")
     # Desk
     d.rectangle((0, 73, 79, 79), fill="#8A4F7D", outline=INK)
     d.line((0, 74, 79, 74), fill="#DB8ED6")
     # Forearms reaching in to the keyboard
-    d.polygon([(11, 69), (15, 63), (25, 67), (25, 74), (13, 75)], fill="#6B46B8", outline=INK)
-    d.polygon([(69, 69), (65, 63), (55, 67), (55, 74), (67, 75)], fill="#6B46B8", outline=INK)
+    d.polygon([(11, 69), (15, 63), (25, 67), (25, 74), (13, 75)], fill="#8A5BD6", outline=INK)
+    d.polygon([(69, 69), (65, 63), (55, 67), (55, 74), (67, 75)], fill="#8A5BD6", outline=INK)
     d.rectangle((20, 67, 26, 74), fill=SKIN, outline=INK)
     d.rectangle((54, 67, 60, 74), fill=SKIN, outline=INK)
     for y in (69, 71):
@@ -126,7 +178,7 @@ def reading():
     d.rounded_rectangle((12, 29, 68, 90), 8, outline="#5FA37C")
 
     body(d, "#E8D3A8", "#BFA577", "#FFF3D6")
-    head(img)
+    head(img, looking_down=True)
     d.line([(30, 47), (34, 51), (40, 53), (46, 51), (50, 47)], fill=INK)
     d.line([(29, 48), (34, 52), (40, 54), (46, 52), (51, 48)], fill="#C8553D")
     d.line([(29, 49), (34, 53), (40, 55), (46, 53), (51, 49)], fill="#C8553D")
