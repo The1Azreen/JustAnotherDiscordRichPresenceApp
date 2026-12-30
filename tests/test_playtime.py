@@ -20,7 +20,7 @@ class LabelTests(unittest.TestCase):
         self.assertIsNone(playtime.label(None))
         self.assertEqual(playtime.label(3600), "1h played")
         self.assertEqual(playtime.label(42.9 * 3600), "42h played")
-        self.assertEqual(playtime.label(1204 * 3600, anime=True), "1,204h watched")
+        self.assertEqual(playtime.label(1204 * 3600, verb="watched"), "1,204h watched")
 
     def test_placing(self):
         status = {'state': "Chapter 3", 'large_text': None, 'small_text': "PS2", 'small_image': "ps2"}

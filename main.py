@@ -14,7 +14,7 @@ import sys
 import threading
 import urllib.request
 import webbrowser
-from app import VERSION, app_state, autostart, away, backup, covers, database, emulator_detect, episodes, game_detect, hotkeys, pipeline, playtime, ratelimit, schedule, single_instance, stats, theme, updates
+from app import VERSION, app_state, autostart, away, backup, covers, database, emulator_detect, episodes, game_detect, hotkeys, media, pipeline, playtime, ratelimit, schedule, single_instance, stats, theme, updates
 from app import tray as tray_module
 from app.database import GameDatabase
 from app.discord_rpc import (DiscordRPC, ACTIVITY_TYPES, STATUS_DISPLAY_TYPES, MAX_BUTTON_LABEL, make_buttons,
@@ -80,17 +80,25 @@ def open_folder(path):
 def played_on_pc(console):
     """False for a console the app recognises (PS2, Xbox 360, Switch, Saturn...), else True.
 
-    Anime sheets count as not on the PC too: nobody touches the keyboard during an episode.
+    Anime and reading count as not on the PC too: nobody touches the keyboard during an
+    episode or a chapter. Work is on the PC.
     """
-    return theme.brand_for(console) == "default"
+    return media.kind_of(console) == media.WORK or theme.brand_for(console) == "default"
 
 
-# The Games / Anime switch on the Presence tab: which sheets the Console dropdown lists
-MEDIA_GAMES, MEDIA_ANIME = "games", "anime"
+# The Games / Anime / Work / Reading switch on the Presence tab: which sheets the Console dropdown lists
+MEDIA_GAMES, MEDIA_ANIME, MEDIA_WORK, MEDIA_READING = media.GAMES, media.ANIME, media.WORK, media.READING
+# mode -> (button, dropdown label, title box label, what one title is called)
+MEDIA_LABELS = {
+    MEDIA_GAMES: ("Games", "Console", "Game", "game"),
+    MEDIA_ANIME: ("Anime", "Decade", "Title", "title"),
+    MEDIA_WORK: ("Work", "List", "Task", "task"),
+    MEDIA_READING: ("Reading", "List", "Title", "title"),
+}
 
 
 def media_of(console):
-    return MEDIA_ANIME if theme.is_anime(console) else MEDIA_GAMES
+    return media.kind_of(console)
 
 
 ACTIVITY_CHOICES = tuple(ACTIVITY_TYPES)        # "Playing", "Listening to", ...
@@ -288,8 +296,8 @@ class DiscordRPCApp:
         self.image_cache = {}      # URL -> decoded image, or None if it failed to load
         self.preview_fetch_jobs = {}  # slot -> pending after() id of a download waiting for typing to pause
         self.db_loading = False    # a database is loading in the background (see load_database_async)
-        self.all_consoles = []     # every database sheet; the Console dropdown lists one mode's
-        self.media = MEDIA_GAMES   # Games / Anime: which sheets the Console dropdown lists
+        self.all_consoles = []     # every sheet, plus Work and Reading; the dropdown lists one mode's
+        self.media = MEDIA_GAMES   # Games / Anime / Work / Reading: which sheets the Console dropdown lists
         
         # Load configuration
         self.load_config()
@@ -663,10 +671,10 @@ class DiscordRPCApp:
         form.add(self.build_preview_card(form.body), pady=(0, 20))
         self.build_favourites_row(form)
 
-        # Games / Anime switch, styled like the tab bar; only shown when the database has anime sheets
+        # Games / Anime / Work / Reading switch, styled like the tab bar; Anime needs an anime sheet
         self.media_row = tk.Frame(form.body, bg=theme.BG)
         self.media_buttons = {}
-        for column, (mode, text) in enumerate(((MEDIA_GAMES, "Games"), (MEDIA_ANIME, "Anime"))):
+        for column, (mode, (text, *_)) in enumerate(MEDIA_LABELS.items()):
             button = theme.FlatButton(self.media_row, text=text, variant="tab", padx=12, pady=6,
                                       command=lambda m=mode: self.on_media_selected(m))
             button.grid(row=0, column=column, padx=(0, 6))
@@ -705,7 +713,7 @@ class DiscordRPCApp:
         initial_console = self.console_combo.get()
         try:
             if initial_console:
-                titles = self.db.get_all_game_titles_by_console(initial_console)
+                titles = self.sheet_titles(initial_console)
             else:
                 titles = self.db.get_all_game_titles()
         except Exception:
@@ -1000,6 +1008,8 @@ class DiscordRPCApp:
         if self.cover_job is not None:
             self.root.after_cancel(self.cover_job)
             self.cover_job = None
+        if media_of(self.console_combo.get()) == MEDIA_WORK:
+            return  # a task has no cover
         enabled = getattr(self, "lookup_covers_var", None)  # Settings is built after Presence
         if (enabled is not None and enabled.get() and self.game_combo.get().strip()
                 and not self.large_image_entry.get().strip()):
@@ -1017,20 +1027,24 @@ class DiscordRPCApp:
             if not automatic:
                 self.cover_hint.config(text="Pick or type a title first.")
             return
+        kind = media_of(console)
+        if kind == MEDIA_WORK:
+            self.cover_hint.config(text="Work has no cover art to look up. Paste an image link instead.")
+            return
         known, found = self.cover_cache.get(console, title)
         if known and (found or automatic):
             self.on_cover_found(title, console, found, automatic, None)
             return
         self.cover_request += 1
         request = self.cover_request
-        anime = theme.is_anime(console)
         if not automatic:
             self.find_cover_button.config(state=tk.DISABLED)
             self.cover_hint.config(text=f"Looking up {title}...")
 
         def lookup():
             try:
-                result, problem = self.cover_finder.find(title, anime=anime), None
+                result, problem = self.cover_finder.find(
+                    title, anime=kind == MEDIA_ANIME, book=kind == MEDIA_READING), None
             except covers.LookupFailed as e:
                 result, problem = None, str(e)
             except Exception as e:  # an answer in a shape we don't expect
@@ -1131,7 +1145,7 @@ class DiscordRPCApp:
         self.find_cover_button = theme.FlatButton(form.body, text="Find cover art", variant="secondary",
                                                   padx=10, pady=4, command=lambda: self.find_cover_art())
         form.add(self.find_cover_button, sticky="w", pady=(0, 6))
-        self.cover_hint = theme.hint_label(form.body, "Looks up the game on Wikipedia, or the anime on "
+        self.cover_hint = theme.hint_label(form.body, "Looks up the game or book on Wikipedia, or the anime on "
                                                       "AniList (with its episode count). Only the title is sent.")
         form.add(self.cover_hint, pady=(0, 16))
         self.large_text_entry = self.add_field(form, "Large image text",
@@ -1561,15 +1575,18 @@ class DiscordRPCApp:
             form.add(theme.section_label(body, f"New this year ({len(names)})"), pady=(0, 6))
             form.add(theme.hint_label(body, shown), pady=(0, 20))
 
-        anime = review['anime']
-        if anime['titles']:
-            form.add(theme.section_label(body, "Anime"), pady=(0, 6))
-            form.add(theme.hint_label(body, f"{stats.format_duration(anime['total'])} watched across "
-                                            f"{anime['titles']} title{'s' if anime['titles'] != 1 else ''}."),
+        for mode in (MEDIA_ANIME, MEDIA_READING, MEDIA_WORK):
+            part = review[mode]
+            if not part['titles']:
+                continue
+            heading, _, _, noun = MEDIA_LABELS[mode]
+            form.add(theme.section_label(body, heading), pady=(0, 6))
+            form.add(theme.hint_label(body, f"{stats.format_duration(part['total'])} {media.VERBS[mode]} across "
+                                            f"{part['titles']} {noun}{'s' if part['titles'] != 1 else ''}."),
                      pady=(0, 8))
             ranking = tk.Frame(body, bg=theme.BG)
             ranking.columnconfigure(0, weight=1)
-            self.fill_top_games([(title, None, seconds) for title, seconds in anime['top'][:3]], ranking)
+            self.fill_top_games([(title, None, seconds) for title, seconds in part['top'][:3]], ranking)
             form.add(ranking, pady=(0, 12))
 
     def copy_year_review(self):
@@ -1748,8 +1765,8 @@ class DiscordRPCApp:
         self.away_var = self.add_setting_toggle(
             form, "Away status", self.away_enabled,
             "After a while without keyboard, mouse or controller input, your status says you're "
-            "away, and goes back the moment you return. Console games and anime never go away: "
-            "you don't touch the PC while you play or watch them.",
+            "away, and goes back the moment you return. Console games, anime and reading never go "
+            "away: you don't touch the PC meanwhile.",
             self.set_away_enabled, pady=(6, 12))
 
         def setting_row(label, widget_maker):
@@ -1883,7 +1900,7 @@ class DiscordRPCApp:
     def build_playtime_settings(self, form):
         self.show_playtime_var = self.add_setting_toggle(
             form, "Show playtime on your status", self.show_playtime,
-            "Adds your total time on the game, e.g. \"42h played\" (\"watched\" for anime), from your "
+            "Adds your total time on the game, e.g. \"42h played\" (\"watched\" for anime, \"read\" or \"worked\"), from your "
             "Stats. Shown from the first full hour and kept up to date while you play.",
             self.set_show_playtime, pady=(6, 8))
         row = tk.Frame(form.body, bg=theme.BG)
@@ -1927,7 +1944,7 @@ class DiscordRPCApp:
         except Exception as e:
             print(f"Could not read playtime for {game}: {e}")
             seconds = 0
-        text = playtime.label(seconds, stats.is_anime(console))
+        text = playtime.label(seconds, media.VERBS[media_of(console)])
         self.playtime_cache[key] = (text, time.time())
         return text
 
@@ -2981,40 +2998,50 @@ class DiscordRPCApp:
         return self.db_loading
 
     def set_consoles(self, consoles, console=None):
-        """Remember every sheet and list the ones for the current Games / Anime mode.
+        """Remember every sheet and list the ones for the current Games / Anime / Work / Reading mode.
 
         With a console, switches to its mode and selects it; otherwise selects the
-        first sheet of the mode. The switch only shows when there are anime sheets.
+        first sheet of the mode. Work and Reading are always there, sheet or not;
+        Anime only with anime sheets. Returns the database's own sheets.
         """
-        self.all_consoles = list(consoles)
-        has_anime = any(theme.is_anime(c) for c in self.all_consoles)
-        if has_anime:
-            self.media_row.grid()
-        else:
-            self.media_row.grid_remove()
+        consoles = list(consoles)
+        self.all_consoles = media.with_default_sheets(consoles)
+        kinds = {media_of(c) for c in self.all_consoles}
         if console in self.all_consoles:
             self.media = media_of(console)
-        elif not has_anime:
-            self.media = MEDIA_GAMES
+        elif self.media not in kinds:  # e.g. a database of only anime sheets
+            self.media = MEDIA_ANIME if self.media == MEDIA_GAMES and MEDIA_ANIME in kinds else MEDIA_GAMES
+        for mode, needed in ((MEDIA_ANIME, MEDIA_ANIME in kinds),
+                             (MEDIA_GAMES, MEDIA_GAMES in kinds or MEDIA_ANIME not in kinds)):
+            if needed:
+                self.media_buttons[mode].grid()
+            else:
+                self.media_buttons[mode].grid_remove()
         shown = [c for c in self.all_consoles if media_of(c) == self.media]
-        if not shown:  # e.g. a database of only anime sheets
-            self.media = MEDIA_ANIME if self.media == MEDIA_GAMES else MEDIA_GAMES
-            shown = [c for c in self.all_consoles if media_of(c) == self.media]
         self.console_combo['values'] = shown
         if console in shown:
             self.console_combo.set(console)
         elif self.console_combo.get() not in shown:
             self.console_combo.set(shown[0] if shown else '')
-        anime = self.media == MEDIA_ANIME
-        self.console_label.config(text="DECADE" if anime else "CONSOLE")
-        self.game_label.config(text="TITLE" if anime else "GAME")
+        _, sheet_label, title_label, _ = MEDIA_LABELS[self.media]
+        self.console_label.config(text=sheet_label.upper())
+        self.game_label.config(text=title_label.upper())
         for mode, button in self.media_buttons.items():
             button.config(variant="tab_active" if mode == self.media else "tab")
         self.update_episode_row()
-        return self.all_consoles
+        return consoles
+
+    def sheet_titles(self, console):
+        """A sheet's titles, with the built-in ones for Work."""
+        return media.titles_with_presets(console, self.db.get_all_game_titles_by_console(console))
+
+    def title_row(self, title, console):
+        """The database row of a listed title, or its built-in one."""
+        return (self.db.get_game_data(title, console or None) or media.starter_row(console, title)
+                or self.db.get_game_data(title))
 
     def select_console(self, console):
-        """Select a database sheet, switching Games / Anime to match. False if it isn't one."""
+        """Select a sheet, switching Games / Anime / Work / Reading to match. False if it isn't one."""
         if console not in self.all_consoles:
             return False
         self.set_consoles(self.all_consoles, console)
@@ -3028,15 +3055,29 @@ class DiscordRPCApp:
         self.update_episode_row()
 
     def on_media_selected(self, mode):
-        """Games / Anime clicked: list that kind of sheet and start on its first title."""
+        """Games / Anime / Work / Reading clicked: list that kind of sheet and start on its first title."""
         if mode == self.media:
             return
         first = next((c for c in self.all_consoles if media_of(c) == mode), None)
-        if first is None:
+        if first is None:  # Games, without any in the database: type a name
+            self.show_outside_console('')
+            self.set_game_titles([])
+        else:
+            self.set_consoles(self.all_consoles, first)
+            self.on_console_selected(None)
+        if not self.game_titles:
+            self.clear_title()
             return
-        self.set_consoles(self.all_consoles, first)
-        self.on_console_selected(None)
         self.on_game_selected(None)  # its row sets Activity (Watching for anime) and the text
+
+    def clear_title(self):
+        """Empty the title and its text, ready for a new one to be typed."""
+        self.game_combo.set('')
+        self.loaded_game = self.form_game = None
+        for entry, _, _ in self.reset_buttons:
+            entry.delete(0, tk.END)
+        self.activity_var.set(ACTIVITY_CHOICES[0])
+        self.load_episode_progress()
 
     def show_database(self, preferred_console=None):
         """Fill the console and game lists from self.db; returns the consoles.
@@ -3048,11 +3089,10 @@ class DiscordRPCApp:
         console = next((c for c in (self.console_combo.get(), preferred_console) if c and c in consoles), None)
         self.set_consoles(consoles, console)
         console = self.console_combo.get()
-        self.set_game_titles(self.db.get_all_game_titles_by_console(console) if console else [])
+        self.set_game_titles(self.sheet_titles(console) if console else [])
         game = self.game_combo.get().strip()
         # Fresh database row for the reset buttons; the form's text is left alone
-        self.loaded_game = ((self.db.get_game_data(game, console or None) or self.db.get_game_data(game))
-                            if game in self.game_titles else None)
+        self.loaded_game = self.title_row(game, console) if game in self.game_titles else None
         self.reload_game_matcher()
         return consoles
 
@@ -3075,13 +3115,12 @@ class DiscordRPCApp:
         """Update games list when console changes."""
         try:
             console = self.console_combo.get()
-            titles = self.db.get_all_game_titles_by_console(console)
+            titles = self.sheet_titles(console)
             self.set_game_titles(titles)
             if titles:
                 self.game_combo.set(titles[0])
-            noun = "titles" if self.media == MEDIA_ANIME else "games"
-            self.log_message(f"{'Decade' if self.media == MEDIA_ANIME else 'Console'} selected: "
-                             f"{console} ({len(titles)} {noun})")
+            _, sheet_label, _, noun = MEDIA_LABELS[self.media]
+            self.log_message(f"{sheet_label} selected: {console} ({len(titles)} {noun}s)")
         except Exception as e:
             self.log_message(f"ERROR: Failed to update games for console - {e}")
     
@@ -3113,7 +3152,7 @@ class DiscordRPCApp:
                 # Refresh dropdowns
                 self.set_consoles(self.db.get_consoles())
                 console = self.console_combo.get()
-                titles = self.db.get_all_game_titles_by_console(console) if console else []
+                titles = self.sheet_titles(console) if console else []
                 self.set_game_titles(titles)
                 self.log_message("Switched to local file mode")
                 self.use_google_sheets = False
@@ -3152,7 +3191,7 @@ class DiscordRPCApp:
             # Refresh consoles and games
             consoles = self.set_consoles(self.db.get_consoles())
             console = self.console_combo.get()
-            self.set_game_titles(self.db.get_all_game_titles_by_console(console) if console else [])
+            self.set_game_titles(self.sheet_titles(console) if console else [])
             games_count = sum(len(self.db.get_all_game_titles_by_console(c)) for c in consoles)
             self.log_message(f"Loaded {games_count} games from local file across {len(consoles)} consoles")
             messagebox.showinfo("Success", "Local database loaded successfully!")
@@ -3288,9 +3327,9 @@ That's it! Click "Load" to import your games from Google Sheets.
         self.game_combo['values'] = self.game_titles
         count = len(self.game_titles)
         if hasattr(self, "game_hint"):
-            noun = ("title" if self.media == MEDIA_ANIME else "game") + ("s" if count != 1 else "")
-            self.game_hint.config(text=f"{count} {noun}. Type to search, or enter any name."
-                                  if count
+            noun = MEDIA_LABELS[self.media][3] + ("s" if count != 1 else "")
+            self.game_hint.config(text=f"{count} {noun}. Type to search, or enter any name." if count
+                                  else "Type what you're reading and press Enter." if self.media == MEDIA_READING
                                   else "Type a game name, or load a database in Settings.")
 
     def on_game_typed(self, event):
@@ -3303,16 +3342,16 @@ That's it! Click "Load" to import your games from Google Sheets.
         self.update_preview()
 
     def on_game_selected(self, event):
-        """Load the database row when the game box holds a known title."""
+        """Load the database row when the game box holds a known title (or any Work or Reading one)."""
         game_title = self.game_combo.get().strip()
-        if game_title not in self.game_titles:
+        key = (game_title, self.console_combo.get())
+        if game_title not in self.game_titles and (
+                key == self.form_game or media.starter_row(key[1], game_title) is None):
             self.loaded_game = None
             return
-        key = (game_title, self.console_combo.get())
         if self.loaded_game is not None and self.form_game == key:
             return
-        game_data = (self.db.get_game_data(game_title, self.console_combo.get() or None)
-                     or self.db.get_game_data(game_title))
+        game_data = self.title_row(game_title, key[1])
         self.loaded_game = game_data
         if key == self.form_game:
             # Back to the game whose details are already in the form (e.g. after fixing a
@@ -3381,7 +3420,7 @@ That's it! Click "Load" to import your games from Google Sheets.
             self.log_message(f"WARNING: Saved {title}, but the database didn't load again: {self.db.last_error}")
         self.set_consoles(self.db.get_consoles(), console)
         if console in self.all_consoles:
-            self.set_game_titles(self.db.get_all_game_titles_by_console(console))
+            self.set_game_titles(self.sheet_titles(console))
         self.loaded_game = self.db.get_game_data(title, console)
         self.form_game = (title, self.console_combo.get())  # the form now matches this saved row
         if not self.local_file_entry.get().strip():  # e.g. the first game created the file
@@ -3509,12 +3548,11 @@ That's it! Click "Load" to import your games from Google Sheets.
         """Fill the form from form_state() output, e.g. the status saved last time."""
         console = state.get('console', '')
         if console and self.select_console(console):
-            self.set_game_titles(self.db.get_all_game_titles_by_console(console))
+            self.set_game_titles(self.sheet_titles(console))
         game = state.get('game', '')
         self.game_combo.set(game)
         # The database row, so the reset buttons work, without overwriting the saved text
-        self.loaded_game = ((self.db.get_game_data(game, console or None) or self.db.get_game_data(game))
-                            if game in self.game_titles else None)
+        self.loaded_game = self.title_row(game, console) if game in self.game_titles else None
         self.form_game = (game.strip(), self.console_combo.get())
         for name, entry in self.form_entries().items():
             entry.delete(0, tk.END)

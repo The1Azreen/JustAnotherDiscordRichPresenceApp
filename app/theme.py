@@ -4,11 +4,13 @@ Retro desktop theme modelled on the1azreen.neocities.org, plus custom tkinter wi
 Panels are "windows" with a neon border, a title bar and a bordered content
 area; the footer is a taskbar. The colours follow the selected console's brand
 (PlayStation, Xbox, Nintendo, Sega, SNK, Bandai, NEC), or the anime palette for
-an "Anime <decade>" sheet, and switch live via set_palette().
+an "Anime <decade>" sheet, or the work or reading one, and switch live via set_palette().
 """
 import os
 import tkinter as tk
 from tkinter import ttk
+
+from . import media
 
 FONTS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "fonts")
 
@@ -95,6 +97,16 @@ BRANDS = {
                   content="#1A0A24", input="#10051A", border="#FF8AC8", text="#F8E4F2",
                   strong="#FFF4FB", muted="#B990B0", accent="#4FE3E8", accent_fg="#140A1F",
                   taskbar="#E4007F", taskbar_fg="#FFF4FB"),
+    # Work: office slate with sticky-note yellow
+    "work": dict(name="Work", desktop="#0D1114", window="#263038", outer="#3A4852",
+                 content="#151B20", input="#0C1013", border="#A9BCC8", text="#E1E8EC",
+                 strong="#F8FBFC", muted="#8E9EA8", accent="#FFD95A", accent_fg="#1A1D12",
+                 taskbar="#4A6572", taskbar_fg="#F8FBFC"),
+    # Reading: leather-brown covers, parchment text and a bookmark-green accent
+    "reading": dict(name="Reading", desktop="#120C08", window="#3B2618", outer="#5A3C27",
+                    content="#1F150E", input="#130D08", border="#E3C799", text="#F3E6CF",
+                    strong="#FFF9EC", muted="#B39B7D", accent="#8FC27A", accent_fg="#12200C",
+                    taskbar="#7A4A2A", taskbar_fg="#FFF9EC"),
 }
 
 # Words in a console sheet name that pick a brand, checked in this order
@@ -110,14 +122,15 @@ NINTENDO_WORDS = ("nes", "snes", "n64", "ds", "3ds", "wii", "switch", "gamecube"
 
 def is_anime(sheet):
     """True for an anime sheet ("Anime 1990s"...): shows you watch rather than games you play."""
-    return (sheet or "").strip().lower().startswith("anime")
+    return media.kind_of(sheet) == media.ANIME
 
 
 def brand_for(console):
     """Map a console sheet name (PS2, Xbox 360, Wii U, Saturn...) to a BRANDS key."""
     name = (console or "").strip().lower()
-    if is_anime(name):
-        return "anime"
+    kind = media.kind_of(name)
+    if kind != media.GAMES:
+        return kind  # anime, work and reading have a palette each
     if name.startswith("ps") or "playstation" in name:
         return "sony"
     if "xbox" in name:

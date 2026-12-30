@@ -26,7 +26,7 @@ DETECT_GAMES = False
 # Set your status from the game shown in an emulator's window title
 DETECT_EMULATORS = False
 
-# Look up cover art on Wikipedia (games) or AniList (anime) for titles without a large image
+# Look up cover art on Wikipedia (games and books) or AniList (anime) for titles without a large image
 LOOKUP_COVER_ART = False
 
 # Default update interval (seconds)

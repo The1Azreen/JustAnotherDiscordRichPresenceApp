@@ -5,7 +5,7 @@ import csv
 import os
 from datetime import date, datetime, timedelta
 
-from . import session_log
+from . import media, session_log
 
 PERIODS = ("7 days", "30 days", "This month", "All time")
 PERIOD_PHRASES = {
@@ -204,11 +204,6 @@ MONTHS = ("January", "February", "March", "April", "May", "June", "July", "Augus
           "September", "October", "November", "December")
 
 
-def is_anime(console):
-    """Anime sheets ("Anime 1990s"...): the same rule as theme.is_anime, without needing Tk."""
-    return (console or "").strip().lower().startswith("anime")
-
-
 def _tables(conn):
     return conn.execute("SELECT COUNT(*) FROM sqlite_master "
                         "WHERE name IN ('sessions', 'daily_playtime')").fetchone()[0] == 2
@@ -284,7 +279,7 @@ def year_review(year, db_path=None, today=None):
 
     Totals, days, months, weekdays, streaks and the longest session count all
     you logged, as the Stats tab does. Top games, new games and the top console
-    leave anime out; anime has its own part.
+    are only about games; anime, reading and work have a part each.
     """
     today = today or date.today()
     daily, sessions = _daily_rows(db_path)
@@ -292,13 +287,15 @@ def year_review(year, db_path=None, today=None):
     year_sessions = [s for s in sessions if datetime.fromtimestamp(s[0]).year == year]
 
     by_day, by_month, by_weekday = {}, [0] * 12, [0] * 7
-    games, anime, consoles = {}, {}, {}
+    games, consoles = {}, {}
+    others = {media.ANIME: {}, media.READING: {}, media.WORK: {}}  # kind -> {title: seconds}
     for day, game, console, seconds in rows:
         by_day[day] = by_day.get(day, 0) + seconds
         by_month[day.month - 1] += seconds
         by_weekday[day.weekday()] += seconds
-        if is_anime(console):
-            anime[game] = anime.get(game, 0) + seconds
+        kind = media.kind_of(console)
+        if kind in others:
+            others[kind][game] = others[kind].get(game, 0) + seconds
         else:
             games[(game, console)] = games.get((game, console), 0) + seconds
             if console:
@@ -306,7 +303,7 @@ def year_review(year, db_path=None, today=None):
 
     first_played = {}
     for day, game, console, seconds in daily:
-        if not is_anime(console) and seconds > 0 and (game not in first_played or day < first_played[game]):
+        if media.is_game(console) and seconds > 0 and (game not in first_played or day < first_played[game]):
             first_played[game] = day
     new_games = sorted(g for g, day in first_played.items() if day.year == year)
 
@@ -334,8 +331,9 @@ def year_review(year, db_path=None, today=None):
         'games_count': len({g for g, _ in games}),
         'new_games': new_games,
         'top_console': max(consoles.items(), key=lambda item: item[1], default=None),
-        'anime': {'total': sum(anime.values()), 'titles': len(anime),
-                  'top': sorted(anime.items(), key=lambda item: -item[1])},
+        **{kind: {'total': sum(titles.values()), 'titles': len(titles),
+                  'top': sorted(titles.items(), key=lambda item: -item[1])}
+           for kind, titles in others.items()},
     }
 
 
@@ -368,6 +366,10 @@ def review_text(review):
         anime = review['anime']
         lines.append(f"📺 {format_duration(anime['total'])} of anime across {anime['titles']} "
                      f"title{'s' if anime['titles'] != 1 else ''}, most of all {anime['top'][0][0]}")
+    for kind, icon, text in ((media.READING, "📖", "of reading"), (media.WORK, "💼", "of work")):
+        if review[kind]['titles']:
+            lines.append(f"{icon} {format_duration(review[kind]['total'])} {text}, "
+                         f"most of all {review[kind]['top'][0][0]}")
     return "\n".join(lines)
 
 

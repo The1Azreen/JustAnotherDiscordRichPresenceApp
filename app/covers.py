@@ -1,9 +1,9 @@
 """
 Cover art for titles without a Large Image: games from English Wikipedia
 (the cover in the article's infobox, the source of most images in the
-database), anime from AniList (which also knows the episode count).
+database) and books the same way, anime from AniList (which also knows the episode count).
 
-Only the title (and, for games, the words "video game") is sent. Results,
+Only the title (and, on Wikipedia, whether it's a video game or a book) is sent. Results,
 including "nothing found", are cached in the user data folder, so each title
 is looked up once; a failed request (offline, rate limited) isn't cached.
 """
@@ -83,12 +83,12 @@ class Finder:
     def __init__(self, fetch=_http_json):
         self.fetch = fetch
 
-    # ---------------------------------------------------------------- games
-    def wikipedia(self, title):
-        """{'image', 'source', 'page'} for a game, or None."""
+    # ---------------------------------------------------------------- games and books
+    def wikipedia(self, title, infobox="video game"):
+        """{'image', 'source', 'page'} for a game (or, with infobox="book", a book), or None."""
         query = _plain(title) or str(title)
         found = self._wiki(action="query", list="search", srlimit="5",
-                           srsearch=f'{query} hastemplate:"Infobox video game"')
+                           srsearch=f'{query} hastemplate:"Infobox {infobox}"')
         pages = [r["title"] for r in found.get("query", {}).get("search", [])]
         page = next((p for p in pages if titles_match(title, p)), None)
         if page is None:
@@ -132,12 +132,14 @@ class Finder:
                         "episodes": m.get("episodes")}
         return None
 
-    def find(self, title, anime=False):
+    def find(self, title, anime=False, book=False):
         """The cover for a title, or None if there isn't one. Raises LookupFailed."""
         title = str(title or "").strip()
         if not title:
             return None
-        return self.anilist(title) if anime else self.wikipedia(title)
+        if anime:
+            return self.anilist(title)
+        return self.wikipedia(title, "book" if book else "video game")
 
 
 def cache_path():

@@ -11,11 +11,11 @@ MAX_TEXT = 128  # Discord's limit for these fields
 SEPARATOR = " · "
 
 
-def label(seconds, anime=False):
-    """E.g. "42h played" ("watched" for anime), or None under an hour."""
+def label(seconds, verb="played"):
+    """E.g. "42h played" (see media.VERBS for the other words), or None under an hour."""
     if not seconds or seconds < MIN_SECONDS:
         return None
-    return f"{int(seconds // 3600):,}h {'watched' if anime else 'played'}"
+    return f"{int(seconds // 3600):,}h {verb}"
 
 
 def decorate(kwargs, text, place):

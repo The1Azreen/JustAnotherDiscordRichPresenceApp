@@ -18,7 +18,7 @@ A Python application with a graphical user interface (GUI) that allows you to di
 - 🔁 **Auto-Reconnect**: If Discord quits or restarts, the app reconnects when it's back and sets your status again, keeping the elapsed time
 - 🕹️ **PC Game Detection**: Sets your status when a PC game starts (Discord's list of ~10,000 known games, plus your own) and puts your previous status back when it closes
 - 👾 **Emulator Detection**: Reads the window title of RetroArch, PCSX2, DuckStation, Dolphin, RPCS3, Cemu, Ryujinx, yuzu, Citra, melonDS, mGBA, PPSSPP and ~40 other emulators, and sets the game from your database on its console
-- 💤 **Away Status**: After a while without keyboard, mouse or controller input, your status says "Away from keyboard" (or is cleared) and goes back the moment you return. Console games and anime never go away
+- 💤 **Away Status**: After a while without keyboard, mouse or controller input, your status says "Away from keyboard" (or is cleared) and goes back the moment you return. Console games, anime and reading never go away
 - ⏰ **Scheduled Statuses**: Set a favourite or clear your status at a time of day, every day, on weekdays, weekends or one day of the week
 - 💾 **Backup and Restore**: Your settings, favourites, schedule, anime progress, play history and game database in one zip file, with optional weekly backups
 - 🔔 **Update Checker**: Tells you when a newer release is on GitHub, and opens its download page if you want it
@@ -31,13 +31,14 @@ A Python application with a graphical user interface (GUI) that allows you to di
 - 🔥 **Streaks and Year in Review**: Your current and longest run of days played, and a wrapped-style look back at any year, with a summary to paste into Discord
 - 🎨 **Console Themes**: The UI recolours itself for PlayStation, Xbox, Nintendo, Sega, SNK, Bandai or NEC when you switch console
 - 📺 **Anime by Decade**: Anime series, films and OVAs from the 1960s to the 2020s, shown as "Watching", with an anime theme
+- 💼 **Work and Reading**: Sections of their own next to Games and Anime, with ready-made work activities (Coding, Meeting, Studying...) and any book or manga title you type
 - ⭐ **Favourites**: Save statuses under your own names (several per game, e.g. "Okami speedrun"), load them from the Presence tab, or set one from the tray in one click
-- 🖼️ **Cover Art Lookup**: Finds a missing cover on Wikipedia (games) or AniList (anime, with its episode count), from a button on the Images tab or automatically when you pick the title
+- 🖼️ **Cover Art Lookup**: Finds a missing cover on Wikipedia (games and books) or AniList (anime, with its episode count), from a button on the Images tab or automatically when you pick the title
 - 🔢 **Episode Tracking**: "Episode 7 of 26" as your anime's state line, your place kept for each title, and Next episode in the tray or on a hotkey, restarting the timer
 
 ## Screenshots
 
-The UI is a retro desktop styled after [the1azreen.neocities.org](https://the1azreen.neocities.org/): bordered windows with title bars, bevelled buttons and a taskbar. Six tabs hold everything: Presence, Images, Buttons, Stats, Settings and Log. The Presence tab shows a live preview of your status, your favourites and the game picker. The colours follow the console you pick: PlayStation, Xbox, Nintendo, Sega, SNK, Bandai or NEC. Anime has a theme of its own.
+The UI is a retro desktop styled after [the1azreen.neocities.org](https://the1azreen.neocities.org/): bordered windows with title bars, bevelled buttons and a taskbar. Six tabs hold everything: Presence, Images, Buttons, Stats, Settings and Log. The Presence tab shows a live preview of your status, your favourites and the game picker. The colours follow the console you pick: PlayStation, Xbox, Nintendo, Sega, SNK, Bandai or NEC. Anime, work and reading have themes of their own.
 
 <table>
   <tr>
@@ -218,11 +219,24 @@ Optional columns (leave them out, or leave cells empty, if you don't need them):
   | Bandai | `WonderSwan` |
   | NEC | `TurboGrafx`, `PC Engine`, `SuperGrafx`, `PC-FX` |
   | Anime | starting with `Anime` |
+  | Work | `Work`, or starting with the word `Work` |
+  | Reading | `Reading`, or starting with the word `Reading` |
 - To use Google Sheets instead: create a spreadsheet with the same tab names and import each sheet of `games_database.xlsx` into its tab (File > Import in Google Sheets).
 
 ### Anime by Decade
 
-Sheets named `Anime <decade>` (for example `Anime 1990s`) hold anime TV series, films and OVAs instead of games. When the database has any, a **Games / Anime** switch appears above the Console box on the Presence tab. **Anime** lists the decades in that box (labelled Decade), renames the Game box to Title, and switches the UI to the anime colours. The rows use the same columns as games, with `Activity` set to `Watching`, so Discord shows "Watching Cowboy Bebop". Anime sessions never pause for idle, because you don't touch the PC during an episode. Their small image is a decade badge from `assets/badges/anime-<decade>.png`.
+Sheets named `Anime <decade>` (for example `Anime 1990s`) hold anime TV series, films and OVAs instead of games. When the database has any, an **Anime** button appears next to **Games** above the Console box on the Presence tab. It lists the decades in that box (labelled Decade), renames the Game box to Title, and switches the UI to the anime colours. The rows use the same columns as games, with `Activity` set to `Watching`, so Discord shows "Watching Cowboy Bebop". Anime sessions never pause for idle, because you don't touch the PC during an episode. Their small image is a decade badge from `assets/badges/anime-<decade>.png`.
+
+### Work and Reading
+
+The **Work** and **Reading** buttons are always there, next to Games; they need nothing in your database.
+
+- **Work** has ready-made activities: Coding, Designing, Email, Meeting, Planning, Research, Studying and Writing. Pick one, or type your own and press Enter: "Thesis" fills in "Working on Thesis".
+- **Reading** starts empty. Type a book, manga or anything else and press Enter: "Dune" fills in "Reading Dune". The State line is a good place for your chapter or page.
+- **Add to database** keeps a title (with its cover and text) in a `Work` or `Reading` sheet, created the first time. You can also make those sheets yourself, with the same columns as games. Your sheet's version of a ready-made activity replaces the built-in one. A CSV database has no sheets, so titles saved there are listed under Games.
+- Discord has no "Working on" or "Reading" activity type, so friends see "Playing Dune" with "Reading Dune" under it. The **Activity** box has the other words Discord allows.
+- Work goes away when you leave the PC (see Away Status); reading doesn't.
+- Both count in your Stats totals and streaks. In the year in review they have parts of their own, apart from your top games.
 
 ### Favourites
 
@@ -240,6 +254,7 @@ They're kept in `favourites.json` in your user data folder. An anime favourite o
 For a title with no Large Image, click **Find cover art** on the Images tab, or turn on **Settings → Look up missing cover art** to do it when you pick the title (or a detected game) without one.
 
 - Games: the cover from the game's English Wikipedia article (its infobox image), the same `upload.wikimedia.org` links most of the database uses. Only an article whose title matches is used, so a different game with a similar name isn't picked.
+- Reading: the cover from the book's English Wikipedia article, matched the same way. Work has no cover art to look up.
 - Anime: the cover from AniList, which also fills in the episode total when it's empty. A title like `Cyborg 009 (film)` prefers the film over the series.
 - The cover goes into the Large image field (and the title into its hover text, if empty). If that title is already your status and nothing else changed, the status is updated with the cover straight away. **Save to database** keeps it in your sheet.
 - Only the title is sent. Each title is looked up once: results are kept in `cover_art.json` in your user data folder, and a title with no cover is tried again after 30 days (or whenever you click the button).
@@ -392,7 +407,7 @@ Open the **Stats** tab to see total playtime, session counts, a playtime chart, 
 
 ### Playtime on Your Status
 
-Turn on **Settings → Show playtime on your status** to add your total time on the game to what friends see, e.g. `Palace 4 · 74h played` (`watched` for anime). **Show it on the** picks where: the **State line** (the default, after any state text), or the hover text of the **Large image** or **Small image** (the large one when there's no small image).
+Turn on **Settings → Show playtime on your status** to add your total time on the game to what friends see, e.g. `Palace 4 · 74h played` (`watched` for anime, `read` or `worked` for the other sections). **Show it on the** picks where: the **State line** (the default, after any state text), or the hover text of the **Large image** or **Small image** (the large one when there's no small image).
 
 - It's the game's total from your Stats, on the console you picked, and it's shown from the first full hour, in whole hours, so your status changes at most once an hour. While you play, it goes up by itself.
 - Only what's sent to Discord gets it: the form, your favourites and recent games keep your own text. The preview card shows it on the state line too.
@@ -407,11 +422,11 @@ Click **★ Your <year> in review** for a look back at a year (pick another from
 - Hours played, on how many days and in how many sessions, and how many games (and how many were new to you that year)
 - Your longest streak, longest session, biggest day, busiest month, favourite day of the week and most played console
 - Playtime per month, your top games and the games you started that year
-- Anime on its own: hours watched, titles and the most watched
+- Anime, reading and work, each on its own: hours, titles and the ones you spent most time on
 
 <p align="center"><img src="docs/screenshots/year-review.png" alt="Year in review window showing 618 hours played in 2026, the longest streak, longest session, biggest day, busiest month, favourite day, top console and a playtime-per-month chart" width="280"></p>
 
-**Copy summary** puts it on the clipboard as a few lines of text to paste into Discord. Totals, days and streaks count everything logged, as the Stats tab does; top games, new games and the top console leave anime out.
+**Copy summary** puts it on the clipboard as a few lines of text to paste into Discord. Totals, days and streaks count everything logged, as the Stats tab does; top games, new games and the top console are only about games.
 
 Click **Export CSV** at the bottom of the Stats tab to save the selected period as two spreadsheet files in a folder you choose:
 
@@ -456,7 +471,7 @@ Turn on **Settings → Away status** to show friends when you've stepped away fr
 - After **Away after** minutes (10 by default) without keyboard, mouse or Xbox-style controller input, the app swaps your status for the away one. The game, details and pictures stay; the state line says your **Away text** ("Away from keyboard") and the timer counts how long you've been gone.
 - Set **When you're away** to **Clear the status** to hide your status instead.
 - Touch the keyboard, mouse or controller and your real status comes back within a few seconds, with its own timer where it left off. A countdown that ran out meanwhile does what it was set to do.
-- Games on a console (PlayStation, Xbox, Nintendo, Sega...) and anime never go away, because the PC sits untouched while you play or watch them. Only a status you've set counts: nothing happens while it's cleared.
+- Games on a console (PlayStation, Xbox, Nintendo, Sega...), anime and reading never go away, because the PC sits untouched meanwhile. Only a status you've set counts: nothing happens while it's cleared.
 - Your saved and restored status is always the real one, never the away one.
 
 This is separate from the Stats tab's `IDLE_MINUTES`, which pauses play sessions in your playtime stats.
@@ -557,6 +572,7 @@ JustAnotherDiscordRichPresenceApp/
 │   ├── session_log.py      # Logs play sessions to SQLite in your user data folder
 │   ├── pipeline.py         # Turns raw session events into sessions and daily totals
 │   ├── stats.py            # Stats queries for the Stats tab
+│   ├── media.py            # Tells games, anime, work and reading apart; built-in work activities
 │   ├── theme.py            # Retro window theme, brand palettes and custom widgets
 │   ├── app_state.py        # Saves settings to config.ini and remembers the last status
 │   ├── game_detect.py      # Detects running PC games from Discord's list of known games

@@ -1,8 +1,8 @@
 """Away (AFK) status: what Discord shows after you step away from the PC.
 
 Idle means no keyboard, mouse or controller input (see session_log.seconds_since_any_input).
-Games played on a console and anime never go away: the PC sits untouched while you play
-or watch them.
+Games played on a console, anime and reading never go away: the PC sits untouched
+meanwhile. Work does.
 """
 import time
 

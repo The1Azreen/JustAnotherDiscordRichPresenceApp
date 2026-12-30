@@ -12,6 +12,8 @@ import os
 import re
 import unicodedata
 
+from . import media
+
 try:
     import psutil
 except ImportError:  # detection is optional; the rest of the app works without it
@@ -193,14 +195,14 @@ class EmulatorMatcher:
     def __init__(self, titles):
         """
         Args:
-            titles: (game title, console) for every game in the database. Anime
-                is left out: nobody runs it in an emulator.
+            titles: (game title, console) for every game in the database. Anime,
+                work and reading are left out: nobody runs them in an emulator.
         """
         self.index = {}  # normalized title -> [(title, console)]
         self.consoles = set()
         for title, console in titles:
             title, console = str(title or "").strip(), str(console or "").strip()
-            if not title or not console or console.lower().startswith("anime"):
+            if not title or not console or not media.is_game(console):
                 continue
             key = normalize(clean_piece(title)[0])
             if len(key.replace(" ", "")) < 2:

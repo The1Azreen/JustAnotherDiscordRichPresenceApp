@@ -15,8 +15,8 @@ from test_detection_ui import AppTestCase, FakeRPC, HADES  # noqa: E402
 
 class NoAnimeTests(AppTestCase):
 
-    def test_switch_is_hidden_without_anime_sheets(self):
-        self.assertEqual(self.app.media_row.winfo_manager(), "")
+    def test_anime_button_is_hidden_without_anime_sheets(self):
+        self.assertEqual(self.app.media_buttons[main.MEDIA_ANIME].winfo_manager(), "")
         self.assertEqual(tuple(self.app.console_combo['values']), ("PS2",))
         self.assertEqual(self.app.console_label.cget("text"), "CONSOLE")
 
@@ -34,7 +34,7 @@ class AnimeTests(AppTestCase):
 
     def test_games_mode_lists_only_consoles(self):
         app = self.app
-        self.assertNotEqual(app.media_row.winfo_manager(), "")
+        self.assertNotEqual(app.media_buttons[main.MEDIA_ANIME].winfo_manager(), "")
         self.assertEqual(tuple(app.console_combo['values']), ("PS2",))
         self.assertEqual(app.game_label.cget("text"), "GAME")
 
