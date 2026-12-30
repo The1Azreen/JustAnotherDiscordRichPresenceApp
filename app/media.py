@@ -9,6 +9,10 @@ any title you type gets sensible text. Sheets of your own add to them.
 GAMES, ANIME, WORK, READING = "games", "anime", "work", "reading"
 
 BADGES = "https://raw.githubusercontent.com/The1Azreen/JustAnotherDiscordRichPresenceApp/main/assets/badges/"
+SCENES = "https://raw.githubusercontent.com/The1Azreen/JustAnotherDiscordRichPresenceApp/main/assets/scenes/"
+
+# The picture for a title without a cover of its own (drawn by tools/make_scenes.py)
+WORK_SCENE, READING_SCENE = SCENES + "coding.png", SCENES + "reading.png"
 
 # The sheet each of these kinds uses until your database has one of its own
 DEFAULT_SHEETS = {WORK: "Work", READING: "Reading"}
@@ -56,6 +60,11 @@ def titles_with_presets(sheet, titles):
     return titles + [t for t in PRESETS.get(sheet, {}) if t not in titles]
 
 
+def has_cover(image):
+    """False for no image, or the picture that stands in until a cover is found."""
+    return image.strip() not in ("", WORK_SCENE, READING_SCENE)
+
+
 def starter_row(sheet, title):
     """Database-style fields for a Work or Reading title that isn't in the database, else None."""
     kind = kind_of(sheet)
@@ -63,10 +72,11 @@ def starter_row(sheet, title):
         return None
     row = {'Game Title': title}  # columns left out count as empty
     if kind == WORK:
-        # No cover art for work, so the badge is the picture
         row.update({'Details': PRESETS.get(sheet, {}).get(title) or f"Working on {title}",
-                    'Large Image': BADGES + "work.png", 'Large Image Text': "Work"})
+                    'Large Image': WORK_SCENE, 'Large Image Text': "Work",
+                    'Small Image': BADGES + "work.png", 'Small Image Text': "Work"})
     else:
-        row.update({'Details': f"Reading {title}", 'Large Image Text': title if len(title) >= 2 else "",
+        row.update({'Details': f"Reading {title}", 'Large Image': READING_SCENE,
+                    'Large Image Text': title if len(title) >= 2 else "",
                     'Small Image': BADGES + "reading.png", 'Small Image Text': "Reading"})
     return row

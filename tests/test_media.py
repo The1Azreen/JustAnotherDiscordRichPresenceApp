@@ -35,6 +35,13 @@ class KindTests(unittest.TestCase):
             self.assertTrue(os.path.exists(os.path.join(main.BADGE_DIR, name)))
         self.assertEqual(media.BADGES, main.BADGE_URL)
 
+    def test_scenes_are_bundled(self):
+        for url in (media.WORK_SCENE, media.READING_SCENE):
+            self.assertTrue(os.path.exists(os.path.join(main.SCENE_DIR, url[len(media.SCENES):])))
+            self.assertFalse(media.has_cover(url))
+        self.assertFalse(media.has_cover(" "))
+        self.assertTrue(media.has_cover("https://x/dune.jpg"))
+
     def test_book_covers_ask_for_books(self):
         fetch = fake_service(search_titles=("Dune (novel)",), infobox="| image = Dune.jpg\n")
         self.assertIsNotNone(covers.Finder(fetch).find("Dune", book=True))
@@ -66,6 +73,20 @@ class SectionTests(AppTestCase):
         app.state_entry.insert(0, "Chapter 3")
         app.on_game_selected(None)  # leaving the box again keeps your edits
         self.assertEqual(app.state_entry.get(), "Chapter 3")
+
+    def test_scenes_fill_in_and_give_way_to_a_cover(self):
+        app = self.app
+        app.on_media_selected(main.MEDIA_WORK)
+        self.assertEqual(app.large_image_entry.get(), media.WORK_SCENE)
+        app.on_media_selected(main.MEDIA_READING)
+        app.game_combo.set("Dune")
+        app.on_game_selected(None)
+        self.assertEqual(app.large_image_entry.get(), media.READING_SCENE)
+        self.assertIn(media.READING_SCENE, app.image_cache)  # the preview reads it locally
+        app.on_cover_found("Dune", "Reading", {'image': "https://x/dune.jpg"}, True, None)
+        self.assertEqual(app.large_image_entry.get(), "https://x/dune.jpg")
+        app.on_cover_found("Dune", "Reading", {'image': "https://x/other.jpg"}, True, None)
+        self.assertEqual(app.large_image_entry.get(), "https://x/dune.jpg")
 
     def test_saving_creates_the_sheet_and_keeps_the_built_in_activities(self):
         app = self.app

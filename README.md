@@ -233,6 +233,7 @@ The **Work** and **Reading** buttons are always there, next to Games; they need 
 
 - **Work** has ready-made activities: Coding, Designing, Email, Meeting, Planning, Research, Studying and Writing. Pick one, or type your own and press Enter: "Thesis" fills in "Working on Thesis".
 - **Reading** starts empty. Type a book, manga or anything else and press Enter: "Dune" fills in "Reading Dune". The State line is a good place for your chapter or page.
+- Both come with a pixel-art picture as the large image: coding at a laptop for Work, reading in an armchair for Reading. A book's own cover replaces it when one is looked up. The pictures are in `assets/scenes/` (made by `python tools/make_scenes.py`) and, like the badges, show in Discord once they're pushed to GitHub.
 - **Add to database** keeps a title (with its cover and text) in a `Work` or `Reading` sheet, created the first time. You can also make those sheets yourself, with the same columns as games. Your sheet's version of a ready-made activity replaces the built-in one. A CSV database has no sheets, so titles saved there are listed under Games.
 - Discord has no "Working on" or "Reading" activity type, so friends see "Playing Dune" with "Reading Dune" under it. The **Activity** box has the other words Discord allows.
 - Work goes away when you leave the PC (see Away Status); reading doesn't.
@@ -592,8 +593,9 @@ JustAnotherDiscordRichPresenceApp/
 ├── build_exe.bat           # Builds dist\JustAnotherDRP.exe with PyInstaller
 ├── assets/app.ico          # App icon
 ├── assets/badges/          # Console badges used as the Discord small image
+├── assets/scenes/          # Pictures for Work and Reading titles without a cover
 ├── fonts/                  # Bundled pixel fonts (Press Start 2P, VT323)
-├── tools/                  # Icon, badge and sample session data generators
+├── tools/                  # Icon, badge, scene and sample session data generators
 ├── tests/                  # Unit tests (plus a stand-in Discord pipe for the connection tests)
 ├── docs/screenshots/       # Screenshots used in this README
 ├── games_database.xlsx     # Local game information database (you provide)

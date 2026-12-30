@@ -111,6 +111,8 @@ COUNTDOWN_ACTIONS = (COUNTDOWN_KEEP, COUNTDOWN_ELAPSED, COUNTDOWN_CLEAR)
 # preview reads these from the bundled assets/badges/ folder instead of downloading them.
 BADGE_URL = "https://raw.githubusercontent.com/The1Azreen/JustAnotherDiscordRichPresenceApp/main/assets/badges/"
 BADGE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "badges")
+# The Work and Reading pictures from tools/make_scenes.py, read locally the same way
+SCENE_DIR = os.path.join(os.path.dirname(BADGE_DIR), "scenes")
 
 
 def days_text(days):
@@ -1012,7 +1014,7 @@ class DiscordRPCApp:
             return  # a task has no cover
         enabled = getattr(self, "lookup_covers_var", None)  # Settings is built after Presence
         if (enabled is not None and enabled.get() and self.game_combo.get().strip()
-                and not self.large_image_entry.get().strip()):
+                and not media.has_cover(self.large_image_entry.get())):
             self.cover_job = self.root.after(COVER_DELAY_MS, lambda: self.find_cover_art(automatic=True))
 
     def find_cover_art(self, automatic=False):
@@ -1073,7 +1075,7 @@ class DiscordRPCApp:
             return
         if (self.game_combo.get().strip(), self.console_combo.get().strip()) != (title, console):
             return  # you've moved on to another title
-        if automatic and self.large_image_entry.get().strip():
+        if automatic and media.has_cover(self.large_image_entry.get()):
             return  # you've put an image in meanwhile
         # Showing this title with nothing else changed: send the cover straight away
         resend = (self.connected and self.applied is not None and self.applied[0] == title
@@ -2773,7 +2775,8 @@ class DiscordRPCApp:
             job = self.preview_fetch_jobs.pop(slot, None)
             if job:
                 self.root.after_cancel(job)  # the link changed before its download started
-            local = os.path.join(BADGE_DIR, url[len(BADGE_URL):]) if url.startswith(BADGE_URL) else None
+            local = next((os.path.join(folder, url[len(base):]) for base, folder in
+                          ((BADGE_URL, BADGE_DIR), (media.SCENES, SCENE_DIR)) if url.startswith(base)), None)
             if Image and local and os.path.isfile(local):
                 if url not in self.image_cache:
                     try:
